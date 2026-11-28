@@ -1,0 +1,203 @@
+"""Machine-local incremental inventory and watermark ledger."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from transcript_tree.models import SessionRecord, SummaryNode, TurnRecord, stable_hash
+
+
+@dataclass
+class WatermarkEntry:
+    """Tracks what has been observed and distilled for one session."""
+
+    session: SessionRecord
+    summarized_turn_count: int = 0
+    session_summary_turn_count: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session": self.session.to_dict(),
+            "summarized_turn_count": self.summarized_turn_count,
+            "session_summary_turn_count": self.session_summary_turn_count,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WatermarkEntry:
+        return cls(
+            session=SessionRecord.from_dict(data["session"]),
+            summarized_turn_count=int(data.get("summarized_turn_count", 0)),
+            session_summary_turn_count=int(data.get("session_summary_turn_count", 0)),
+        )
+
+
+@dataclass(frozen=True)
+class ScanDiff:
+    """Summary of what changed in a scan relative to prior watermarks."""
+
+    new_sessions: list[str]
+    updated_sessions: list[str]
+    unchanged_sessions: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class InventoryLedger:
+    """Persists seen sessions, turn caches, watermarks, and distilled nodes."""
+
+    def __init__(self, state_root: Path) -> None:
+        self.state_root = state_root
+        self.inventory_path = state_root / "inventory.json"
+        self.turns_dir = state_root / "turns"
+        self.nodes_dir = state_root / "nodes"
+
+    def init(self) -> None:
+        self.state_root.mkdir(parents=True, exist_ok=True)
+        self.turns_dir.mkdir(exist_ok=True)
+        for res in ("turn", "session", "group"):
+            (self.nodes_dir / res).mkdir(parents=True, exist_ok=True)
+        if not self.inventory_path.exists():
+            self._write_inventory({"entries": {}, "group_watermarks": {}})
+
+    def _read_inventory(self) -> dict[str, Any]:
+        if not self.inventory_path.exists():
+            raise FileNotFoundError(
+                f"Inventory ledger not initialized at {self.state_root}. Run `init` first."
+            )
+        return json.loads(self.inventory_path.read_text(encoding="utf-8"))
+
+    def _write_inventory(self, data: dict[str, Any]) -> None:
+        self.inventory_path.write_text(
+            json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+
+    def entries(self) -> dict[str, WatermarkEntry]:
+        raw = self._read_inventory()
+        return {k: WatermarkEntry.from_dict(v) for k, v in raw.get("entries", {}).items()}
+
+    def group_watermarks(self) -> dict[str, str]:
+        return dict(self._read_inventory().get("group_watermarks", {}))
+
+    def set_group_watermark(self, group_key: str, digest: str) -> None:
+        raw = self._read_inventory()
+        raw.setdefault("group_watermarks", {})[group_key] = digest
+        self._write_inventory(raw)
+
+    def update_entry(self, entry: WatermarkEntry) -> None:
+        raw = self._read_inventory()
+        raw.setdefault("entries", {})[entry.session.session_id] = entry.to_dict()
+        self._write_inventory(raw)
+
+    def record_scan(
+        self,
+        sessions: list[SessionRecord],
+        turns_by_session: dict[str, list[TurnRecord]],
+    ) -> ScanDiff:
+        raw = self._read_inventory()
+        entries_raw = raw.setdefault("entries", {})
+        new_sessions: list[str] = []
+        updated_sessions: list[str] = []
+        unchanged_sessions: list[str] = []
+
+        for session in sessions:
+            sid = session.session_id
+            turns = turns_by_session.get(sid, [])
+            if sid not in entries_raw:
+                new_sessions.append(sid)
+                entry = WatermarkEntry(session=session)
+            else:
+                entry = WatermarkEntry.from_dict(entries_raw[sid])
+                if entry.session.content_hash != session.content_hash:
+                    updated_sessions.append(sid)
+                    # If earlier turns were rewritten, reset watermarks conservatively.
+                    if session.turn_count < entry.summarized_turn_count:
+                        entry.summarized_turn_count = 0
+                        entry.session_summary_turn_count = 0
+                    entry.session = session
+                else:
+                    unchanged_sessions.append(sid)
+            entries_raw[sid] = entry.to_dict()
+            self._save_turns(sid, turns)
+
+        self._write_inventory(raw)
+        return ScanDiff(
+            new_sessions=new_sessions,
+            updated_sessions=updated_sessions,
+            unchanged_sessions=unchanged_sessions,
+        )
+
+    def _session_file(self, session_id: str) -> str:
+        return f"{stable_hash(session_id)}.json"
+
+    def _save_turns(self, session_id: str, turns: list[TurnRecord]) -> None:
+        path = self.turns_dir / self._session_file(session_id)
+        path.write_text(json.dumps([t.to_dict() for t in turns], indent=2) + "\n", encoding="utf-8")
+
+    def load_turns(self, session_id: str) -> list[TurnRecord]:
+        path = self.turns_dir / self._session_file(session_id)
+        if not path.exists():
+            return []
+        return [TurnRecord.from_dict(item) for item in json.loads(path.read_text("utf-8"))]
+
+    def save_node(self, node: SummaryNode) -> None:
+        target_dir = self.nodes_dir / node.resolution
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / f"{stable_hash(node.node_id)}.json"
+        path.write_text(json.dumps(node.to_dict(), indent=2) + "\n", encoding="utf-8")
+
+    def load_nodes(self, resolution: str) -> list[SummaryNode]:
+        target_dir = self.nodes_dir / resolution
+        if not target_dir.exists():
+            return []
+        nodes = [
+            SummaryNode.from_dict(json.loads(p.read_text("utf-8")))
+            for p in sorted(target_dir.glob("*.json"))
+        ]
+        return sorted(nodes, key=lambda n: (n.target_id, n.start_turn, n.node_id))
+
+    def pending_work(self) -> dict[str, Any]:
+        entries = self.entries()
+        pending_turns: list[dict[str, Any]] = []
+        pending_sessions: list[str] = []
+        sessions_by_group: dict[str, list[WatermarkEntry]] = {}
+
+        for sid in sorted(entries):
+            entry = entries[sid]
+            sessions_by_group.setdefault(entry.session.group_key, []).append(entry)
+            if entry.summarized_turn_count < entry.session.turn_count:
+                pending_turns.append(
+                    {
+                        "session_id": sid,
+                        "from_turn": entry.summarized_turn_count,
+                        "to_turn": entry.session.turn_count - 1,
+                    }
+                )
+            elif entry.session_summary_turn_count < entry.summarized_turn_count:
+                pending_sessions.append(sid)
+
+        session_nodes = {n.target_id: n for n in self.load_nodes("session")}
+        group_watermarks = self.group_watermarks()
+        pending_groups: list[str] = []
+        for group_key in sorted(sessions_by_group):
+            group_nodes = [
+                session_nodes[e.session.session_id]
+                for e in sessions_by_group[group_key]
+                if e.session.session_id in session_nodes
+            ]
+            if not group_nodes:
+                continue
+            digest = stable_hash(
+                [n.source_hashes for n in group_nodes] + [n.end_turn for n in group_nodes]
+            )
+            if group_watermarks.get(group_key) != digest:
+                pending_groups.append(group_key)
+
+        return {
+            "pending_turns": pending_turns,
+            "pending_sessions": pending_sessions,
+            "pending_groups": pending_groups,
+        }
