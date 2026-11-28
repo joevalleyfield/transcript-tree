@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Any, Protocol
 
 from transcript_tree.ledger import InventoryLedger
-from transcript_tree.models import SessionRecord, SummaryNode, TurnRecord, stable_hash
+from transcript_tree.models import Resolution, SessionRecord, SummaryNode, TurnRecord, stable_hash
 
 
 class Summarizer(Protocol):
@@ -95,7 +95,10 @@ class ProgressiveRefiner:
 
         for sid in sorted(entries):
             entry = entries[sid]
-            if entry.summarized_turn_count >= entry.session.turn_count:
+            if (
+                entry.session.session_kind == "distillation"
+                or entry.summarized_turn_count >= entry.session.turn_count
+            ):
                 continue
             turns = self.ledger.load_turns(sid)
             session_turn_nodes = existing_by_session.setdefault(sid, [])
@@ -131,7 +134,10 @@ class ProgressiveRefiner:
 
         for sid in sorted(entries):
             entry = entries[sid]
-            if entry.session_summary_turn_count >= entry.summarized_turn_count:
+            if (
+                entry.session.session_kind == "distillation"
+                or entry.session_summary_turn_count >= entry.summarized_turn_count
+            ):
                 continue
             if limit is not None and processed >= limit:
                 return processed
@@ -175,6 +181,8 @@ class ProgressiveRefiner:
 
         by_group: dict[str, list[SummaryNode]] = {}
         for entry in entries.values():
+            if entry.session.session_kind == "distillation":
+                continue
             node = session_nodes.get(entry.session.session_id)
             if node is not None:
                 by_group.setdefault(entry.session.group_key, []).append(node)
@@ -201,6 +209,135 @@ class ProgressiveRefiner:
             self.ledger.set_group_watermark(group_key, digest)
             processed += 1
         return processed
+
+
+def next_window(
+    ledger: InventoryLedger,
+    *,
+    stage: str = "auto",
+    context_size: int = 1,
+    batch_size: int = 8,
+    max_chars: int = 4000,
+) -> dict[str, Any]:
+    """Return one context-bounded work window for a skill-driven summarizer."""
+    pending = ledger.pending_work()
+    entries = ledger.entries()
+
+    if stage in ("auto", "turn") and pending["pending_turns"]:
+        item = pending["pending_turns"][0]
+        sid = item["session_id"]
+        turn_idx = item["from_turn"]
+        turns = ledger.load_turns(sid)
+        turn = turns[turn_idx]
+        turn_nodes = [n for n in ledger.load_nodes("turn") if n.target_id == sid]
+        ctx = [n.text for n in turn_nodes[-context_size:]] if context_size else []
+        return {
+            "status": "ok",
+            "resolution": "turn",
+            "target_id": sid,
+            "start_turn": turn_idx,
+            "end_turn": turn_idx,
+            "source_hashes": [turn.content_hash],
+            "context": ctx,
+            "payload": {
+                "user_text": turn.user_text[:max_chars],
+                "assistant_text": turn.assistant_text[:max_chars],
+                "tool_names": list(turn.tool_names),
+            },
+        }
+
+    if stage in ("auto", "session") and pending["pending_sessions"]:
+        sid = pending["pending_sessions"][0]
+        entry = entries[sid]
+        turn_nodes = [
+            n
+            for n in ledger.load_nodes("turn")
+            if n.target_id == sid
+            and entry.session_summary_turn_count <= n.start_turn < entry.summarized_turn_count
+        ][:batch_size]
+        prior = next((n for n in ledger.load_nodes("session") if n.target_id == sid), None)
+        return {
+            "status": "ok",
+            "resolution": "session",
+            "target_id": sid,
+            "start_turn": 0,
+            "end_turn": turn_nodes[-1].end_turn,
+            "source_hashes": [h for n in turn_nodes for h in n.source_hashes],
+            "context": [prior.text[:max_chars]] if prior else [],
+            "payload": [{"turn": n.start_turn, "summary": n.text} for n in turn_nodes],
+        }
+
+    if stage in ("auto", "group") and pending["pending_groups"]:
+        group_key = pending["pending_groups"][0]
+        session_nodes = [
+            n
+            for n in ledger.load_nodes("session")
+            if n.target_id in entries
+            and entries[n.target_id].session.group_key == group_key
+            and entries[n.target_id].session.session_kind != "distillation"
+        ]
+        digest = stable_hash(
+            [n.source_hashes for n in session_nodes] + [n.end_turn for n in session_nodes]
+        )
+        prior = next((n for n in ledger.load_nodes("group") if n.target_id == group_key), None)
+        return {
+            "status": "ok",
+            "resolution": "group",
+            "target_id": group_key,
+            "start_turn": 0,
+            "end_turn": sum(n.end_turn + 1 for n in session_nodes) - 1,
+            "source_hashes": [digest],
+            "context": [prior.text[:max_chars]] if prior else [],
+            "payload": [
+                {"session_id": n.target_id, "end_turn": n.end_turn, "summary": n.text[:max_chars]}
+                for n in session_nodes
+            ],
+        }
+
+    return {"status": "idle"}
+
+
+def record_node(
+    ledger: InventoryLedger,
+    *,
+    resolution: Resolution,
+    target_id: str,
+    start_turn: int,
+    end_turn: int,
+    text: str,
+    source_hashes: tuple[str, ...],
+) -> SummaryNode:
+    """Persist a distilled SummaryNode and advance the corresponding watermark."""
+    node_id = (
+        f"{resolution}:{target_id}:{start_turn}"
+        if resolution == "turn"
+        else f"{resolution}:{target_id}"
+    )
+    node = SummaryNode(
+        node_id=node_id,
+        resolution=resolution,
+        target_id=target_id,
+        start_turn=start_turn,
+        end_turn=end_turn,
+        text=text.strip(),
+        source_hashes=source_hashes,
+        created_at=_now_iso(),
+    )
+    ledger.save_node(node)
+
+    if resolution == "turn":
+        entry = ledger.entries()[target_id]
+        entry.summarized_turn_count = max(entry.summarized_turn_count, end_turn + 1)
+        ledger.update_entry(entry)
+    elif resolution == "session":
+        entry = ledger.entries()[target_id]
+        entry.session_summary_turn_count = max(entry.session_summary_turn_count, end_turn + 1)
+        ledger.update_entry(entry)
+    elif resolution == "group":
+        digest = source_hashes[0] if source_hashes else stable_hash(text)
+        ledger.set_group_watermark(target_id, digest)
+
+    return node
 
 
 def _now_iso() -> str:

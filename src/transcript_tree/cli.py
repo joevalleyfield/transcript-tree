@@ -7,9 +7,19 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from transcript_tree.adapters import discover_antigravity_sessions, discover_toas_sessions
+from transcript_tree.adapters import (
+    discover_antigravity_sessions,
+    discover_claude_sessions,
+    discover_codex_sessions,
+    discover_toas_sessions,
+)
 from transcript_tree.ledger import InventoryLedger
-from transcript_tree.refinement import ExtractiveSummarizer, ProgressiveRefiner
+from transcript_tree.refinement import (
+    ExtractiveSummarizer,
+    ProgressiveRefiner,
+    next_window,
+    record_node,
+)
 
 
 def _default_state_root() -> Path:
@@ -30,6 +40,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--state-root", type=Path, default=_default_state_root())
     p_scan.add_argument("--antigravity-root", type=Path, action="append", default=[])
     p_scan.add_argument("--toas-root", type=Path, action="append", default=[])
+    p_scan.add_argument("--codex-root", type=Path, action="append", default=[])
+    p_scan.add_argument("--claude-root", type=Path, action="append", default=[])
 
     p_pending = sub.add_parser("pending", help="Show pending turn/session/group work")
     p_pending.add_argument("--state-root", type=Path, default=_default_state_root())
@@ -40,6 +52,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_refine.add_argument("--stage", choices=["all", "turn", "session", "group"], default="all")
     p_refine.add_argument("--limit", type=int, default=None)
     p_refine.add_argument("--dry-run", action="store_true")
+
+    p_next = sub.add_parser("next-window", help="Emit one bounded work window as JSON")
+    p_next.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_next.add_argument("--stage", choices=["auto", "turn", "session", "group"], default="auto")
+    p_next.add_argument("--context", type=int, default=1)
+    p_next.add_argument("--batch-size", type=int, default=8)
+    p_next.add_argument("--max-chars", type=int, default=4000)
+
+    p_rec = sub.add_parser("record-node", help="Persist a distilled node and advance watermark")
+    p_rec.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_rec.add_argument("--resolution", choices=["turn", "session", "group"], required=True)
+    p_rec.add_argument("--target-id", required=True)
+    p_rec.add_argument("--start-turn", type=int, required=True)
+    p_rec.add_argument("--end-turn", type=int, required=True)
+    p_rec.add_argument("--text", required=True)
+    p_rec.add_argument("--source-hashes", default="")
 
     return parser
 
@@ -62,6 +90,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             turns_by_session.update(turns)
         for root in args.toas_root:
             found, turns = discover_toas_sessions(root)
+            sessions.extend(found)
+            turns_by_session.update(turns)
+        for root in args.codex_root:
+            found, turns = discover_codex_sessions(root)
+            sessions.extend(found)
+            turns_by_session.update(turns)
+        for root in args.claude_root:
+            found, turns = discover_claude_sessions(root)
             sessions.extend(found)
             turns_by_session.update(turns)
         diff = ledger.record_scan(sessions, turns_by_session)
@@ -90,6 +126,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.stage in ("all", "group"):
             counts["group"] = refiner.step_groups(limit=args.limit)
         print(json.dumps(counts, indent=2))
+        return 0
+
+    if args.command == "next-window":
+        window = next_window(
+            ledger,
+            stage=args.stage,
+            context_size=args.context,
+            batch_size=args.batch_size,
+            max_chars=args.max_chars,
+        )
+        print(json.dumps(window, indent=2))
+        return 0
+
+    if args.command == "record-node":
+        hashes = tuple(h for h in args.source_hashes.split(",") if h)
+        node = record_node(
+            ledger,
+            resolution=args.resolution,
+            target_id=args.target_id,
+            start_turn=args.start_turn,
+            end_turn=args.end_turn,
+            text=args.text,
+            source_hashes=hashes,
+        )
+        print(json.dumps(node.to_dict(), indent=2))
         return 0
 
     return 2

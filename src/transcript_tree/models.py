@@ -67,6 +67,7 @@ class SessionRecord:
     updated_at: str
     turn_count: int
     content_hash: str
+    session_kind: str = "work"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -81,6 +82,7 @@ class SessionRecord:
             updated_at=str(data.get("updated_at", "")),
             turn_count=int(data["turn_count"]),
             content_hash=str(data["content_hash"]),
+            session_kind=str(data.get("session_kind", "work")),
         )
 
 

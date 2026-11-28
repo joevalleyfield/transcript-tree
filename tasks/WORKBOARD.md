@@ -12,5 +12,6 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261128-add-codex-claude-and-skill-protocol` — Added Codex & Claude adapters, `[transcript-tree:distillation]` meta-session guard, `next-window`/`record-node` CLI, and `skills/transcript-distiller/SKILL.md`.
 - `261128-bootstrap-unified-index` — Bootstrapped canonical turn/session/summary models, machine-local watermark ledger, Antigravity/TOAS adapters, windowed progressive-refinement planner, CLI, and pytest suite.
 <!-- WORKBOARD:CLOSED:END -->

@@ -120,6 +120,22 @@ class InventoryLedger:
                     entry.session = session
                 else:
                     unchanged_sessions.append(sid)
+            if session.session_kind == "distillation":
+                entry.summarized_turn_count = session.turn_count
+                entry.session_summary_turn_count = session.turn_count
+                first_line = turns[0].user_text.splitlines()[0][:140] if turns else ""
+                self.save_node(
+                    SummaryNode(
+                        node_id=f"meta:{sid}",
+                        resolution="session",
+                        target_id=sid,
+                        start_turn=0,
+                        end_turn=max(0, session.turn_count - 1),
+                        text=f"Meta distillation run (not recursively summarized): {first_line}",
+                        source_hashes=(session.content_hash,),
+                        created_at=session.updated_at,
+                    )
+                )
             entries_raw[sid] = entry.to_dict()
             self._save_turns(sid, turns)
 
@@ -167,6 +183,8 @@ class InventoryLedger:
 
         for sid in sorted(entries):
             entry = entries[sid]
+            if entry.session.session_kind == "distillation":
+                continue
             sessions_by_group.setdefault(entry.session.group_key, []).append(entry)
             if entry.summarized_turn_count < entry.session.turn_count:
                 pending_turns.append(

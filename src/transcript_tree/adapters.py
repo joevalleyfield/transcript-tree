@@ -1,4 +1,4 @@
-"""Read-only source adapters for Antigravity and TOAS transcripts."""
+"""Read-only source adapters for Antigravity, TOAS, Codex, and Claude transcripts."""
 
 from __future__ import annotations
 
@@ -10,11 +10,25 @@ from pathlib import Path
 from transcript_tree.models import SessionRecord, TurnRecord, stable_hash
 
 _TOAS_USER_RE = re.compile(r"^##\s+(?:TOAS:USER|User)\b.*$", re.MULTILINE)
+_DISTILLATION_MARKERS = (
+    "[transcript-tree:distillation]",
+    "transcript-distiller",
+    "transcript-tree next-window",
+)
 
 
 def _clean_user_request(raw: str) -> str:
     match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw, re.DOTALL)
     return match.group(1).strip() if match else raw.strip()
+
+
+def detect_session_kind(turns: list[TurnRecord]) -> str:
+    """Detect whether a session is normal work or a meta distillation run."""
+    for turn in turns[:2]:
+        haystack = f"{turn.user_text}\n{turn.assistant_text}".lower()
+        if any(marker in haystack for marker in _DISTILLATION_MARKERS):
+            return "distillation"
+    return "work"
 
 
 def parse_antigravity_transcript(path: Path) -> list[TurnRecord]:
@@ -81,21 +95,14 @@ def discover_antigravity_sessions(
         turns = parse_antigravity_transcript(transcript_path)
         if not turns:
             continue
-        updated_at = turns[-1].created_at or _mtime_iso(transcript_path)
-        group_key = updated_at[:10] if len(updated_at) >= 10 else "unknown-date"
-        content_hash = stable_hash([t.content_hash for t in turns])
-        sessions.append(
-            SessionRecord(
-                session_id=session_id,
-                source_kind="antigravity",
-                source_path=str(transcript_path),
-                group_key=group_key,
-                updated_at=updated_at,
-                turn_count=len(turns),
-                content_hash=content_hash,
-            )
+        _append_session(
+            sessions,
+            turns_by_session,
+            session_id=session_id,
+            source_kind="antigravity",
+            source_path=transcript_path,
+            turns=turns,
         )
-        turns_by_session[session_id] = turns
 
     return sessions, turns_by_session
 
@@ -109,26 +116,14 @@ def parse_toas_markdown(path: Path) -> list[TurnRecord]:
         stripped = text.strip()
         if not stripped:
             return []
-        return [
-            TurnRecord(
-                turn_index=0,
-                created_at=updated_at,
-                user_text=stripped[:500],
-            )
-        ]
+        return [TurnRecord(turn_index=0, created_at=updated_at, user_text=stripped[:500])]
 
     turns: list[TurnRecord] = []
     for idx, match in enumerate(matches):
         start = match.end()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
         body = text[start:end].strip()
-        turns.append(
-            TurnRecord(
-                turn_index=idx,
-                created_at=updated_at,
-                user_text=body[:500],
-            )
-        )
+        turns.append(TurnRecord(turn_index=idx, created_at=updated_at, user_text=body[:500]))
     return turns
 
 
@@ -146,23 +141,216 @@ def discover_toas_sessions(
         if not turns:
             continue
         session_id = f"toas:{session_path.parent.parent.name}:{session_path.stem}"
-        updated_at = _mtime_iso(session_path)
-        group_key = updated_at[:10]
-        content_hash = stable_hash([t.content_hash for t in turns])
-        sessions.append(
-            SessionRecord(
-                session_id=session_id,
-                source_kind="toas",
-                source_path=str(session_path),
-                group_key=group_key,
-                updated_at=updated_at,
-                turn_count=len(turns),
-                content_hash=content_hash,
-            )
+        _append_session(
+            sessions,
+            turns_by_session,
+            session_id=session_id,
+            source_kind="toas",
+            source_path=session_path,
+            turns=turns,
         )
-        turns_by_session[session_id] = turns
 
     return sessions, turns_by_session
+
+
+def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
+    """Parse a Codex JSONL session log into TurnRecords."""
+    turns: list[TurnRecord] = []
+    current_user: str | None = None
+    current_created = ""
+    assistant_parts: list[str] = []
+    tools: list[str] = []
+
+    def flush() -> None:
+        if current_user is None:
+            return
+        turns.append(
+            TurnRecord(
+                turn_index=len(turns),
+                created_at=current_created,
+                user_text=current_user,
+                assistant_text="\n".join(p for p in assistant_parts if p).strip(),
+                tool_names=tuple(dict.fromkeys(tools)),
+            )
+        )
+
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        etype = entry.get("type", "")
+        payload = entry.get("payload") or {}
+        ptype = payload.get("type", "")
+        if etype == "event_msg" and ptype == "user_message":
+            flush()
+            current_user = str(payload.get("message", "")).strip()
+            current_created = str(entry.get("timestamp", ""))
+            assistant_parts = []
+            tools = []
+        elif current_user is not None and etype == "response_item":
+            if ptype == "message" and payload.get("role") == "assistant":
+                for block in payload.get("content") or []:
+                    if isinstance(block, dict) and block.get("text"):
+                        assistant_parts.append(str(block["text"]).strip())
+            elif ptype.endswith("tool_call") or ptype == "function_call":
+                name = payload.get("name") or ptype
+                tools.append(str(name))
+
+    flush()
+    return turns
+
+
+def discover_codex_sessions(
+    codex_root: Path,
+) -> tuple[list[SessionRecord], dict[str, list[TurnRecord]]]:
+    """Discover Codex JSONL logs under a root directory."""
+    sessions: list[SessionRecord] = []
+    turns_by_session: dict[str, list[TurnRecord]] = {}
+    if not codex_root.exists():
+        return sessions, turns_by_session
+
+    for log_path in sorted(codex_root.rglob("*.jsonl")):
+        turns = parse_codex_jsonl(log_path)
+        if not turns:
+            continue
+        session_id = f"codex:{log_path.stem}"
+        _append_session(
+            sessions,
+            turns_by_session,
+            session_id=session_id,
+            source_kind="codex",
+            source_path=log_path,
+            turns=turns,
+        )
+
+    return sessions, turns_by_session
+
+
+def parse_claude_jsonl(path: Path) -> list[TurnRecord]:
+    """Parse a Claude Code JSONL transcript into TurnRecords."""
+    turns: list[TurnRecord] = []
+    current_user: str | None = None
+    current_created = ""
+    assistant_parts: list[str] = []
+    tools: list[str] = []
+
+    def flush() -> None:
+        if current_user is None:
+            return
+        turns.append(
+            TurnRecord(
+                turn_index=len(turns),
+                created_at=current_created,
+                user_text=current_user,
+                assistant_text="\n".join(p for p in assistant_parts if p).strip(),
+                tool_names=tuple(dict.fromkeys(tools)),
+            )
+        )
+
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        etype = entry.get("type", "")
+        message = entry.get("message") or {}
+        content = message.get("content", "")
+
+        if etype == "user" and not entry.get("isMeta"):
+            user_text = _extract_claude_text(content)
+            if not user_text:
+                continue
+            flush()
+            current_user = user_text
+            current_created = str(entry.get("timestamp", ""))
+            assistant_parts = []
+            tools = []
+        elif current_user is not None and etype == "assistant":
+            if isinstance(content, str) and content.strip():
+                assistant_parts.append(content.strip())
+            elif isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "text" and block.get("text"):
+                        assistant_parts.append(str(block["text"]).strip())
+                    elif block.get("type") == "tool_use" and block.get("name"):
+                        tools.append(str(block["name"]))
+
+    flush()
+    return turns
+
+
+def discover_claude_sessions(
+    claude_root: Path,
+) -> tuple[list[SessionRecord], dict[str, list[TurnRecord]]]:
+    """Discover Claude Code JSONL transcripts under a projects root."""
+    sessions: list[SessionRecord] = []
+    turns_by_session: dict[str, list[TurnRecord]] = {}
+    if not claude_root.exists():
+        return sessions, turns_by_session
+
+    for log_path in sorted(claude_root.rglob("*.jsonl")):
+        turns = parse_claude_jsonl(log_path)
+        if not turns:
+            continue
+        session_id = f"claude:{log_path.parent.name}:{log_path.stem}"
+        _append_session(
+            sessions,
+            turns_by_session,
+            session_id=session_id,
+            source_kind="claude",
+            source_path=log_path,
+            turns=turns,
+        )
+
+    return sessions, turns_by_session
+
+
+def _extract_claude_text(content: object) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            str(block["text"]).strip()
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text" and block.get("text")
+        ]
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _append_session(
+    sessions: list[SessionRecord],
+    turns_by_session: dict[str, list[TurnRecord]],
+    *,
+    session_id: str,
+    source_kind: str,
+    source_path: Path,
+    turns: list[TurnRecord],
+) -> None:
+    updated_at = turns[-1].created_at or _mtime_iso(source_path)
+    group_key = updated_at[:10] if len(updated_at) >= 10 else "unknown-date"
+    content_hash = stable_hash([t.content_hash for t in turns])
+    session_kind = detect_session_kind(turns)
+    sessions.append(
+        SessionRecord(
+            session_id=session_id,
+            source_kind=source_kind,
+            source_path=str(source_path),
+            group_key=group_key,
+            updated_at=updated_at,
+            turn_count=len(turns),
+            content_hash=content_hash,
+            session_kind=session_kind,
+        )
+    )
+    turns_by_session[session_id] = turns
 
 
 def _mtime_iso(path: Path) -> str:
