@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -128,16 +129,32 @@ def parse_toas_markdown(path: Path) -> list[TurnRecord]:
     return turns
 
 
+_PRUNE_DIRS = frozenset(
+    {".git", ".jj", "node_modules", ".venv", ".cache", "Archive", "target", "dist", "build"}
+)
+
+
 def discover_toas_sessions(
     toas_root: Path,
 ) -> tuple[list[SessionRecord], dict[str, list[TurnRecord]]]:
-    """Discover TOAS session-*.md files under a .toas root."""
+    """Discover TOAS session*.md files under a .toas dir or workspace tree."""
     sessions: list[SessionRecord] = []
     turns_by_session: dict[str, list[TurnRecord]] = {}
     if not toas_root.exists():
         return sessions, turns_by_session
 
-    for session_path in sorted(toas_root.glob("session-*.md")):
+    session_paths: list[Path] = []
+    if toas_root.name == ".toas":
+        session_paths = sorted(toas_root.glob("session*.md"))
+    else:
+        for dirpath, dirnames, filenames in os.walk(toas_root):
+            dirnames[:] = sorted(d for d in dirnames if d not in _PRUNE_DIRS)
+            if Path(dirpath).name == ".toas":
+                for fname in sorted(filenames):
+                    if fname.startswith("session") and fname.endswith(".md"):
+                        session_paths.append(Path(dirpath) / fname)
+
+    for session_path in session_paths:
         turns = parse_toas_markdown(session_path)
         if not turns:
             continue
@@ -191,11 +208,20 @@ def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
             current_created = str(entry.get("timestamp", ""))
             assistant_parts = []
             tools = []
+        elif etype == "response_item" and ptype == "message" and payload.get("role") == "user":
+            user_text = _extract_codex_text(payload.get("content", ""))
+            if not user_text or user_text == current_user:
+                continue
+            flush()
+            current_user = user_text
+            current_created = str(entry.get("timestamp", ""))
+            assistant_parts = []
+            tools = []
         elif current_user is not None and etype == "response_item":
             if ptype == "message" and payload.get("role") == "assistant":
-                for block in payload.get("content") or []:
-                    if isinstance(block, dict) and block.get("text"):
-                        assistant_parts.append(str(block["text"]).strip())
+                text = _extract_codex_text(payload.get("content", ""))
+                if text:
+                    assistant_parts.append(text)
             elif ptype.endswith("tool_call") or ptype == "function_call":
                 name = payload.get("name") or ptype
                 tools.append(str(name))
@@ -311,6 +337,19 @@ def discover_claude_sessions(
         )
 
     return sessions, turns_by_session
+
+
+def _extract_codex_text(content: object) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            str(block["text"]).strip()
+            for block in content
+            if isinstance(block, dict) and block.get("text")
+        ]
+        return "\n".join(parts).strip()
+    return ""
 
 
 def _extract_claude_text(content: object) -> str:

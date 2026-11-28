@@ -32,9 +32,9 @@ def _default_source_roots() -> dict[str, list[Path]]:
     home = Path.home()
     return {
         "antigravity": [home / ".gemini" / "antigravity" / "brain"],
-        "codex": [home / ".codex" / "sessions"],
+        "codex": [home / ".codex" / "sessions", home / ".codex" / "archived_sessions"],
         "claude": [home / ".claude" / "projects"],
-        "toas": [home / "Documents" / ".toas"],
+        "toas": [home / "Documents"],
         "pi": [home / ".pi" / "agent" / "sessions"],
         "opencode": [home / ".local" / "share" / "opencode" / "opencode.db"],
     }

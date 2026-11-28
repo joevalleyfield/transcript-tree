@@ -375,3 +375,52 @@ def test_pi_and_opencode_adapters(tmp_path: Path) -> None:
     assert oc_sessions[0].session_id == "opencode:ses_1"
     assert oc_turns["opencode:ses_1"][0].tool_names == ("webfetch",)
     assert "llama.cpp" in oc_turns["opencode:ses_1"][0].user_text
+
+
+def test_codex_response_item_user_and_recursive_toas(tmp_path: Path) -> None:
+    codex_dir = tmp_path / "codex" / "2026" / "11" / "28"
+    codex_dir.mkdir(parents=True)
+    (codex_dir / "rollout-v2.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "timestamp": "2026-11-28T04:56:34Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [{"type": "input_text", "text": "Fix nested scan"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-11-28T04:56:40Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Fixed."}],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    codex_sessions, _ = discover_codex_sessions(tmp_path / "codex")
+    assert len(codex_sessions) == 1
+
+    docs = tmp_path / "Docs"
+    (docs / "Projects" / "alpha" / ".toas").mkdir(parents=True)
+    (docs / "Projects" / "alpha" / ".toas" / "session-01.md").write_text(
+        "## TOAS:USER\nHello alpha\n", encoding="utf-8"
+    )
+    (docs / "Archive" / "old" / ".toas").mkdir(parents=True)
+    (docs / "Archive" / "old" / ".toas" / "session-old.md").write_text(
+        "## TOAS:USER\nIgnored archive\n", encoding="utf-8"
+    )
+    toas_sessions, _ = discover_toas_sessions(docs)
+    assert [s.session_id for s in toas_sessions] == ["toas:alpha:session-01"]

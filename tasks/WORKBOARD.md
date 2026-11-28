@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261128-fix-codex-and-toas-discovery` — Added `response_item` user-message parsing for Codex rollouts, `~/.codex/archived_sessions` default root, and pruned recursive `.toas/session*.md` discovery under `~/Documents`.
 - `261128-add-pi-and-opencode-adapters` — Added `pi` JSONL (`~/.pi/agent/sessions`) and OpenCode SQLite (`~/.local/share/opencode/opencode.db`) adapters, CLI flags/defaults, README updates, and tests.
 - `261128-show-defaults-and-install` — Added `show` subcommand, default scan roots (`antigravity`, `codex`, `claude`, `toas`), updated `README.md` with 2–3 step starter loop, and installed CLI + skill.
 - `261128-add-codex-claude-and-skill-protocol` — Added Codex & Claude adapters, `[transcript-tree:distillation]` meta-session guard, `next-window`/`record-node` CLI, and `skills/transcript-distiller/SKILL.md`.
