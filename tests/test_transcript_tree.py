@@ -285,3 +285,10 @@ def test_codex_claude_meta_guard_and_window_protocol(tmp_path: Path, capsys) -> 
     meta_nodes = [n for n in ledger.load_nodes("session") if n.node_id.startswith("meta:")]
     assert len(meta_nodes) == 1
     assert "Meta distillation run" in meta_nodes[0].text
+
+    assert main(["show", "--state-root", str(state), "--resolution", "session"]) == 0
+    shown = capsys.readouterr().out
+    assert "meta:claude:proj-a:sess-meta" in shown
+
+    assert main(["show", "--state-root", str(state), "--resolution", "group", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []

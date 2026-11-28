@@ -26,6 +26,16 @@ def _default_state_root() -> Path:
     return Path.home() / ".local" / "state" / "transcript-tree"
 
 
+def _default_source_roots() -> dict[str, list[Path]]:
+    home = Path.home()
+    return {
+        "antigravity": [home / ".gemini" / "antigravity" / "brain"],
+        "codex": [home / ".codex" / "sessions"],
+        "claude": [home / ".claude" / "projects"],
+        "toas": [home / "Documents" / ".toas"],
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="transcript-tree",
@@ -69,6 +79,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--text", required=True)
     p_rec.add_argument("--source-hashes", default="")
 
+    p_show = sub.add_parser("show", help="Display distilled summary nodes")
+    p_show.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_show.add_argument("--resolution", choices=["group", "session", "turn"], default="group")
+    p_show.add_argument("--target-id", default=None)
+    p_show.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -82,21 +98,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "scan":
+        any_explicit = any(
+            (args.antigravity_root, args.toas_root, args.codex_root, args.claude_root)
+        )
+        defaults = _default_source_roots() if not any_explicit else {}
+        antigravity_roots = args.antigravity_root or defaults.get("antigravity", [])
+        toas_roots = args.toas_root or defaults.get("toas", [])
+        codex_roots = args.codex_root or defaults.get("codex", [])
+        claude_roots = args.claude_root or defaults.get("claude", [])
+
         sessions = []
         turns_by_session = {}
-        for root in args.antigravity_root:
+        for root in antigravity_roots:
             found, turns = discover_antigravity_sessions(root)
             sessions.extend(found)
             turns_by_session.update(turns)
-        for root in args.toas_root:
+        for root in toas_roots:
             found, turns = discover_toas_sessions(root)
             sessions.extend(found)
             turns_by_session.update(turns)
-        for root in args.codex_root:
+        for root in codex_roots:
             found, turns = discover_codex_sessions(root)
             sessions.extend(found)
             turns_by_session.update(turns)
-        for root in args.claude_root:
+        for root in claude_roots:
             found, turns = discover_claude_sessions(root)
             sessions.extend(found)
             turns_by_session.update(turns)
@@ -151,6 +176,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             source_hashes=hashes,
         )
         print(json.dumps(node.to_dict(), indent=2))
+        return 0
+
+    if args.command == "show":
+        nodes = ledger.load_nodes(args.resolution)
+        if args.target_id:
+            nodes = [n for n in nodes if n.target_id == args.target_id]
+        if args.json:
+            print(json.dumps([n.to_dict() for n in nodes], indent=2))
+        elif not nodes:
+            print(f"No {args.resolution} nodes recorded yet.")
+        else:
+            for node in nodes:
+                print(f"## {node.node_id} (turns {node.start_turn}..{node.end_turn})\n")
+                print(node.text)
+                print()
         return 0
 
     return 2
