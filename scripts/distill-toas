@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Bounded outer distillation loop for transcript-tree using `toas step`.
+# Usage: scripts/distill-toas [--count N] [--state-root PATH]
+
+count=3
+state_root="${TRANSCRIPT_TREE_STATE_ROOT:-$HOME/.local/state/transcript-tree}"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --count|-n)
+      count="$2"
+      shift 2
+      ;;
+    --state-root)
+      state_root="$2"
+      shift 2
+      ;;
+    --help|-h)
+      echo "Usage: $0 [--count N] [--state-root PATH]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+system_seed=""
+if command -v toas >/dev/null 2>&1; then
+  no_chat=$(toas prompt session-start/backend-deconfliction/no-chatty-wrapper_v1 2>/dev/null || true)
+  no_tools=$(toas prompt session-start/backend-deconfliction/no-provider-tools_v1 2>/dev/null || true)
+  if [ -n "$no_chat" ] || [ -n "$no_tools" ]; then
+    system_seed="## TOAS:SYSTEM
+${no_chat}
+${no_tools}
+"
+  fi
+fi
+
+for i in $(seq 1 "$count"); do
+  win=$(transcript-tree next-window --state-root "$state_root")
+  status=$(printf '%s' "$win" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+  if [ "$status" = "idle" ]; then
+    echo "[$i/$count] Queue idle."
+    break
+  fi
+
+  sess="/tmp/toas-distill-$$-$i.md"
+  trap 'rm -f "$sess"' EXIT
+
+  python3 -c '
+import json, sys
+w = json.loads(sys.argv[1])
+sys_seed = sys.argv[3]
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    if sys_seed.strip():
+        f.write(sys_seed.rstrip() + "\n\n")
+    f.write(
+        "## TOAS:USER\n"
+        "[transcript-tree:distillation]\n"
+        "Distill this single bounded window into 1-3 concise factual sentences "
+        "(what was asked, what changed or was decided, and key files/tools). "
+        "Reply with ONLY the summary text.\n\n"
+        + json.dumps(w, indent=2)
+        + "\n"
+    )
+' "$win" "$sess" "$system_seed"
+
+  out=$(toas step --session "$sess" -n 1)
+  summary=$(printf '%s\n' "$out" | awk 'found{print} /^## TOAS:ASSISTANT/{found=1}' | sed '/^$/d')
+  if [ -z "$summary" ]; then
+    echo "[$i/$count] Empty summary from toas; stopping." >&2
+    exit 1
+  fi
+
+  python3 -c '
+import json, subprocess, sys
+w = json.loads(sys.argv[1])
+subprocess.run([
+    "transcript-tree", "record-node",
+    "--state-root", sys.argv[3],
+    "--resolution", w["resolution"],
+    "--target-id", w["target_id"],
+    "--start-turn", str(w["start_turn"]),
+    "--end-turn", str(w["end_turn"]),
+    "--source-hashes", ",".join(w["source_hashes"]),
+    "--text", sys.argv[2],
+], check=True)
+' "$win" "$summary" "$state_root"
+
+  rm -f "$sess"
+  echo "[$i/$count] Recorded window."
+done

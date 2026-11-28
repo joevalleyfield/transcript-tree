@@ -45,14 +45,14 @@ roots.
 ## Skill-Driven Starter Loop (2–3 Bites)
 
 For real semantic distillation without blowing an agent's context window, use
-`next-window` + `record-node` with [skills/transcript-distiller/SKILL.md](skills/transcript-distiller/SKILL.md)
-in a small bounded starter loop (2–3 fresh steps):
+the included helper script (which seeds `## TOAS:SYSTEM` via `toas prompt`,
+pulls one bounded window via `next-window`, runs `toas step -n 1`, and
+persists via `record-node`):
 
 ```bash
-for i in 1 2 3; do
-  status=$(transcript-tree next-window | python3 -c 'import sys, json; print(json.load(sys.stdin)["status"])')
-  [ "$status" = "idle" ] && break
-  # Invoke pi or toas with:
-  # "[transcript-tree:distillation] Distill one window using transcript-distiller."
-done
+./scripts/distill-toas --count 3
+transcript-tree show --resolution session
 ```
+
+See [skills/transcript-distiller/SKILL.md](skills/transcript-distiller/SKILL.md)
+for the underlying context-bounded distillation protocol.
