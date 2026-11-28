@@ -1,8 +1,12 @@
 """Tests for transcript-tree unified inventory and progressive refinement."""
 
 import json
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from transcript_tree.adapters import (
     discover_antigravity_sessions,
@@ -424,3 +428,26 @@ def test_codex_response_item_user_and_recursive_toas(tmp_path: Path) -> None:
     )
     toas_sessions, _ = discover_toas_sessions(docs)
     assert [s.session_id for s in toas_sessions] == ["toas:alpha:session-01"]
+
+
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="zstd is not installed")
+def test_codex_zst_archived_sessions(tmp_path: Path) -> None:
+    arch = tmp_path / "archived_sessions"
+    arch.mkdir()
+    raw = arch / "rollout-2026-03-31.jsonl"
+    raw.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-03-31T17:04:18Z",
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": "Archived codex session"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["zstd", "-q", "--rm", str(raw)], check=True)
+    sessions, turns = discover_codex_sessions(arch)
+    assert len(sessions) == 1
+    assert sessions[0].session_id == "codex:rollout-2026-03-31"
+    assert turns["codex:rollout-2026-03-31"][0].user_text == "Archived codex session"

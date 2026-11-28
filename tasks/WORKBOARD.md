@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261128-support-codex-zst` — Added `.jsonl.zst` discovery and `zstd -dc` decompression in `discover_codex_sessions` / `parse_codex_jsonl` for `~/.codex/archived_sessions`.
 - `261128-fix-codex-and-toas-discovery` — Added `response_item` user-message parsing for Codex rollouts, `~/.codex/archived_sessions` default root, and pruned recursive `.toas/session*.md` discovery under `~/Documents`.
 - `261128-add-pi-and-opencode-adapters` — Added `pi` JSONL (`~/.pi/agent/sessions`) and OpenCode SQLite (`~/.local/share/opencode/opencode.db`) adapters, CLI flags/defaults, README updates, and tests.
 - `261128-show-defaults-and-install` — Added `show` subcommand, default scan roots (`antigravity`, `codex`, `claude`, `toas`), updated `README.md` with 2–3 step starter loop, and installed CLI + skill.

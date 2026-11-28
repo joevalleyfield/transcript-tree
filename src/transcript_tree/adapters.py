@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -171,8 +173,25 @@ def discover_toas_sessions(
     return sessions, turns_by_session
 
 
+def _read_codex_lines(path: Path) -> list[str]:
+    if path.suffix == ".zst":
+        zstd = shutil.which("zstd")
+        if not zstd:
+            return []
+        proc = subprocess.run(
+            [zstd, "-dc", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return proc.stdout.splitlines() if proc.returncode == 0 else []
+    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
 def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
-    """Parse a Codex JSONL session log into TurnRecords."""
+    """Parse a Codex JSONL (or .jsonl.zst) session log into TurnRecords."""
     turns: list[TurnRecord] = []
     current_user: str | None = None
     current_created = ""
@@ -192,7 +211,7 @@ def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
             )
         )
 
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in _read_codex_lines(path):
         if not line.strip():
             continue
         try:
@@ -233,17 +252,19 @@ def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
 def discover_codex_sessions(
     codex_root: Path,
 ) -> tuple[list[SessionRecord], dict[str, list[TurnRecord]]]:
-    """Discover Codex JSONL logs under a root directory."""
+    """Discover Codex JSONL and .jsonl.zst logs under a root directory."""
     sessions: list[SessionRecord] = []
     turns_by_session: dict[str, list[TurnRecord]] = {}
     if not codex_root.exists():
         return sessions, turns_by_session
 
-    for log_path in sorted(codex_root.rglob("*.jsonl")):
+    paths = sorted({*codex_root.rglob("*.jsonl"), *codex_root.rglob("*.jsonl.zst")})
+    for log_path in paths:
         turns = parse_codex_jsonl(log_path)
         if not turns:
             continue
-        session_id = f"codex:{log_path.stem}"
+        stem = log_path.name.removesuffix(".jsonl.zst").removesuffix(".jsonl")
+        session_id = f"codex:{stem}"
         _append_session(
             sessions,
             turns_by_session,
