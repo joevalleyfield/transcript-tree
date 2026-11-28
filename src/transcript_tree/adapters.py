@@ -360,15 +360,26 @@ def discover_claude_sessions(
     return sessions, turns_by_session
 
 
+_CODEX_BOILERPLATE_PREFIXES = (
+    "<environment_context>",
+    "<user_instructions>",
+    "<permissions instructions>",
+    "<collaboration_mode>",
+    "# AGENTS.md instructions",
+)
+
+
 def _extract_codex_text(content: object) -> str:
     if isinstance(content, str):
-        return content.strip()
+        text = content.strip()
+        return "" if text.startswith(_CODEX_BOILERPLATE_PREFIXES) else text
     if isinstance(content, list):
-        parts = [
-            str(block["text"]).strip()
-            for block in content
-            if isinstance(block, dict) and block.get("text")
-        ]
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("text"):
+                text = str(block["text"]).strip()
+                if text and not text.startswith(_CODEX_BOILERPLATE_PREFIXES):
+                    parts.append(text)
         return "\n".join(parts).strip()
     return ""
 

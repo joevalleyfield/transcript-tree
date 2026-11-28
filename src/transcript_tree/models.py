@@ -98,6 +98,8 @@ class SummaryNode:
     text: str
     source_hashes: tuple[str, ...] = field(default_factory=tuple)
     created_at: str = ""
+    source_timestamp: str = ""
+    user_text: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -115,4 +117,6 @@ class SummaryNode:
             text=str(data["text"]),
             source_hashes=tuple(data.get("source_hashes", ())),
             created_at=str(data.get("created_at", "")),
+            source_timestamp=str(data.get("source_timestamp", "")),
+            user_text=str(data.get("user_text", "")),
         )

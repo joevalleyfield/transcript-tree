@@ -247,7 +247,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"No {args.resolution} nodes recorded yet.")
         else:
             for node in nodes:
-                print(f"## {node.node_id} (turns {node.start_turn}..{node.end_turn})\n")
+                ts = f" | {node.source_timestamp}" if node.source_timestamp else ""
+                print(f"## {node.node_id}{ts} (turns {node.start_turn}..{node.end_turn})\n")
+                if node.user_text:
+                    print(f"**User (verbatim):** {node.user_text}\n")
                 print(node.text)
                 print()
         return 0

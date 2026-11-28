@@ -300,6 +300,11 @@ def test_codex_claude_meta_guard_and_window_protocol(tmp_path: Path, capsys) -> 
     assert w2["target_id"] == "codex:rollout-1"
 
     ledger = InventoryLedger(state)
+    claude_turns = [
+        n for n in ledger.load_nodes("turn") if n.target_id == "claude:proj-a:sess-work"
+    ]
+    assert claude_turns[0].source_timestamp == "2026-11-28T10:00:00Z"
+    assert claude_turns[0].user_text == "Inspect claude logs"
     meta_nodes = [n for n in ledger.load_nodes("session") if n.node_id.startswith("meta:")]
     assert len(meta_nodes) == 1
     assert "Meta distillation run" in meta_nodes[0].text
@@ -398,6 +403,22 @@ def test_codex_response_item_user_and_recursive_toas(tmp_path: Path) -> None:
     (codex_dir / "rollout-v2.jsonl").write_text(
         "\n".join(
             [
+                json.dumps(
+                    {
+                        "timestamp": "2026-11-28T04:56:30Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "input_text",
+                                    "text": "<environment_context>\ncwd: /tmp\n</environment_context>",
+                                }
+                            ],
+                        },
+                    }
+                ),
                 json.dumps(
                     {
                         "timestamp": "2026-11-28T04:56:34Z",

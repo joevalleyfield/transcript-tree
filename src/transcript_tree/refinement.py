@@ -116,6 +116,8 @@ class ProgressiveRefiner:
                     text=text,
                     source_hashes=(turn.content_hash,),
                     created_at=_now_iso(),
+                    source_timestamp=turn.created_at or entry.session.updated_at,
+                    user_text=turn.user_text,
                 )
                 self.ledger.save_node(node)
                 session_turn_nodes.append(node)
@@ -164,6 +166,7 @@ class ProgressiveRefiner:
                     text=text,
                     source_hashes=tuple(h for n in batch for h in n.source_hashes),
                     created_at=_now_iso(),
+                    source_timestamp=entry.session.updated_at,
                 )
                 self.ledger.save_node(node)
                 session_nodes[sid] = node
@@ -204,6 +207,7 @@ class ProgressiveRefiner:
                 text=text,
                 source_hashes=(digest,),
                 created_at=_now_iso(),
+                source_timestamp=group_key,
             )
             self.ledger.save_node(group_node)
             self.ledger.set_group_watermark(group_key, digest)
@@ -313,6 +317,26 @@ def record_node(
         if resolution == "turn"
         else f"{resolution}:{target_id}"
     )
+    entries = ledger.entries()
+    source_timestamp = ""
+    user_text = ""
+
+    if resolution == "turn" and target_id in entries:
+        turns = ledger.load_turns(target_id)
+        if 0 <= start_turn < len(turns):
+            turn = turns[start_turn]
+            source_timestamp = turn.created_at or entries[target_id].session.updated_at
+            user_text = turn.user_text
+    elif resolution == "session" and target_id in entries:
+        source_timestamp = entries[target_id].session.updated_at
+    elif resolution == "group":
+        group_sessions = [
+            e.session.updated_at
+            for e in entries.values()
+            if e.session.group_key == target_id and e.session.updated_at
+        ]
+        source_timestamp = max(group_sessions) if group_sessions else target_id
+
     node = SummaryNode(
         node_id=node_id,
         resolution=resolution,
@@ -322,6 +346,8 @@ def record_node(
         text=text.strip(),
         source_hashes=source_hashes,
         created_at=_now_iso(),
+        source_timestamp=source_timestamp,
+        user_text=user_text,
     )
     ledger.save_node(node)
 

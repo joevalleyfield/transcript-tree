@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261128-source-timestamp-and-verbatim-user-text` — Added `source_timestamp` and verbatim `user_text` to `SummaryNode`, populated automatically in `record_node` / `ProgressiveRefiner`, filtered Codex harness boilerplate, and updated `show`.
 - `261128-fix-dry-run-and-reset-watermarks` — Fixed `refine --dry-run` so it does not mutate watermarks/nodes, and added `reset-watermarks [--extractive-only | --all]`.
 - `261128-add-distill-toas-script` — Added executable `scripts/distill-toas` seeding `## TOAS:SYSTEM` via `toas prompt`, and updated `README.md`.
 - `261128-support-codex-zst` — Added `.jsonl.zst` discovery and `zstd -dc` decompression in `discover_codex_sessions` / `parse_codex_jsonl` for `~/.codex/archived_sessions`.
