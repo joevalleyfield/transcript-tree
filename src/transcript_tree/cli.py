@@ -91,6 +91,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--target-id", default=None)
     p_show.add_argument("--json", action="store_true")
 
+    p_reset = sub.add_parser(
+        "reset-watermarks",
+        help="Reset watermarks so sessions are re-queued for distillation",
+    )
+    p_reset.add_argument("--state-root", type=Path, default=_default_state_root())
+    mode_group = p_reset.add_mutually_exclusive_group(required=True)
+    mode_group.add_argument(
+        "--extractive-only",
+        action="store_true",
+        help="Reset only extractive dry-run nodes/watermarks, keeping LLM summaries",
+    )
+    mode_group.add_argument(
+        "--all",
+        action="store_true",
+        help="Reset all work session watermarks and distilled nodes",
+    )
+
     return parser
 
 
@@ -165,6 +182,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "refine":
+        if args.dry_run:
+            pending = ledger.pending_work()
+            turn_count = sum(
+                item["to_turn"] - item["from_turn"] + 1 for item in pending["pending_turns"]
+            )
+            counts = {
+                "dry_run": True,
+                "would_process": {
+                    "turn": turn_count if args.stage in ("all", "turn") else 0,
+                    "session": len(pending["pending_sessions"])
+                    if args.stage in ("all", "session")
+                    else 0,
+                    "group": len(pending["pending_groups"])
+                    if args.stage in ("all", "group")
+                    else 0,
+                },
+            }
+            print(json.dumps(counts, indent=2))
+            return 0
         refiner = ProgressiveRefiner(ledger, ExtractiveSummarizer())
         counts = {"turn": 0, "session": 0, "group": 0}
         if args.stage in ("all", "turn"):
@@ -214,6 +250,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"## {node.node_id} (turns {node.start_turn}..{node.end_turn})\n")
                 print(node.text)
                 print()
+        return 0
+
+    if args.command == "reset-watermarks":
+        result = ledger.reset_watermarks(extractive_only=args.extractive_only)
+        print(json.dumps(result, indent=2))
         return 0
 
     return 2

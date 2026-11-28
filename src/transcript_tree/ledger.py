@@ -219,3 +219,60 @@ class InventoryLedger:
             "pending_sessions": pending_sessions,
             "pending_groups": pending_groups,
         }
+
+    def reset_watermarks(self, *, extractive_only: bool = True) -> dict[str, int]:
+        """Reset watermarks so sessions can be re-distilled."""
+        raw = self._read_inventory()
+        entries_raw = raw.get("entries", {})
+        reset_sessions = 0
+        removed_nodes = 0
+
+        extractive_turn_ids: dict[str, set[int]] = {}
+        if extractive_only:
+            for node in self.load_nodes("turn"):
+                if node.text.startswith(f"T{node.start_turn}: "):
+                    extractive_turn_ids.setdefault(node.target_id, set()).add(node.start_turn)
+
+        for sid, entry_dict in entries_raw.items():
+            entry = WatermarkEntry.from_dict(entry_dict)
+            if entry.session.session_kind == "distillation":
+                continue
+            if not extractive_only:
+                entry.summarized_turn_count = 0
+                entry.session_summary_turn_count = 0
+                entries_raw[sid] = entry.to_dict()
+                reset_sessions += 1
+            else:
+                ext_turns = extractive_turn_ids.get(sid, set())
+                if ext_turns:
+                    first_ext = min(ext_turns)
+                    entry.summarized_turn_count = min(entry.summarized_turn_count, first_ext)
+                    entry.session_summary_turn_count = min(
+                        entry.session_summary_turn_count, first_ext
+                    )
+                    entries_raw[sid] = entry.to_dict()
+                    reset_sessions += 1
+
+        raw["group_watermarks"] = {}
+        self._write_inventory(raw)
+
+        for res in ("turn", "session", "group"):
+            target_dir = self.nodes_dir / res
+            if not target_dir.exists():
+                continue
+            for path in target_dir.glob("*.json"):
+                if not extractive_only or res == "group":
+                    path.unlink()
+                    removed_nodes += 1
+                else:
+                    node = SummaryNode.from_dict(json.loads(path.read_text("utf-8")))
+                    if (
+                        res == "turn"
+                        and node.text.startswith(f"T{node.start_turn}: ")
+                        or res == "session"
+                        and node.text.startswith("- T")
+                    ):
+                        path.unlink()
+                        removed_nodes += 1
+
+        return {"reset_sessions": reset_sessions, "removed_nodes": removed_nodes}

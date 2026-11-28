@@ -139,9 +139,20 @@ def test_toas_discovery_and_cli_workflow(tmp_path: Path, capsys) -> None:
     assert main(["init", "--state-root", str(state)]) == 0
     assert main(["scan", "--state-root", str(state), "--toas-root", str(toas_dir)]) == 0
     assert main(["pending", "--state-root", str(state)]) == 0
+    capsys.readouterr()
     assert main(["refine", "--state-root", str(state), "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["dry_run"] is True
+    assert dry["would_process"]["turn"] == 2
+
+    assert main(["refine", "--state-root", str(state)]) == 0
     out = capsys.readouterr().out
     assert '"group": 1' in out
+
+    assert main(["reset-watermarks", "--state-root", str(state), "--extractive-only"]) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["reset_sessions"] == 1
+    assert InventoryLedger(state).pending_work()["pending_turns"][0]["from_turn"] == 0
 
 
 def test_codex_claude_meta_guard_and_window_protocol(tmp_path: Path, capsys) -> None:
