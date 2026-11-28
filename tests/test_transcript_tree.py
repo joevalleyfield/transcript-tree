@@ -1,12 +1,15 @@
 """Tests for transcript-tree unified inventory and progressive refinement."""
 
 import json
+import sqlite3
 from pathlib import Path
 
 from transcript_tree.adapters import (
     discover_antigravity_sessions,
     discover_claude_sessions,
     discover_codex_sessions,
+    discover_opencode_sessions,
+    discover_pi_sessions,
     discover_toas_sessions,
 )
 from transcript_tree.cli import main
@@ -292,3 +295,83 @@ def test_codex_claude_meta_guard_and_window_protocol(tmp_path: Path, capsys) -> 
 
     assert main(["show", "--state-root", str(state), "--resolution", "group", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == []
+
+
+def test_pi_and_opencode_adapters(tmp_path: Path) -> None:
+    pi_dir = tmp_path / "pi" / "--Users-tim-proj--"
+    pi_dir.mkdir(parents=True)
+    (pi_dir / "2026-06-05_abc.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "session", "id": "abc", "timestamp": "2026-06-05T23:03:15Z"}),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "timestamp": "2026-06-05T23:03:48Z",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "text", "text": "Inspect pi project"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "timestamp": "2026-06-05T23:03:56Z",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "toolCall", "name": "bash"},
+                                {"type": "text", "text": "Checked pi project."},
+                            ],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    pi_sessions, pi_turns = discover_pi_sessions(tmp_path / "pi")
+    assert len(pi_sessions) == 1
+    assert pi_turns[pi_sessions[0].session_id][0].tool_names == ("bash",)
+
+    db_path = tmp_path / "opencode.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE session (id text PRIMARY KEY, directory text, time_updated integer);
+        CREATE TABLE message (id text PRIMARY KEY, session_id text, time_created integer, data text);
+        CREATE TABLE part (id text PRIMARY KEY, message_id text, session_id text, time_created integer, data text);
+        """
+    )
+    conn.execute("INSERT INTO session VALUES ('ses_1', '/tmp/proj', 1774394241878)")
+    conn.execute(
+        "INSERT INTO message VALUES ('m1', 'ses_1', 1774394238868, ?)",
+        (json.dumps({"role": "user"}),),
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('m2', 'ses_1', 1774394238879, ?)",
+        (json.dumps({"role": "assistant"}),),
+    )
+    conn.execute(
+        "INSERT INTO part VALUES ('p1', 'm1', 'ses_1', 1774394238868, ?)",
+        (json.dumps({"type": "text", "text": "Can I use llama.cpp?"}),),
+    )
+    conn.execute(
+        "INSERT INTO part VALUES ('p2', 'm2', 'ses_1', 1774394238879, ?)",
+        (json.dumps({"type": "tool", "tool": "webfetch"}),),
+    )
+    conn.execute(
+        "INSERT INTO part VALUES ('p3', 'm2', 'ses_1', 1774394238880, ?)",
+        (json.dumps({"type": "text", "text": "Yes, configure provider baseURL."}),),
+    )
+    conn.commit()
+    conn.close()
+
+    oc_sessions, oc_turns = discover_opencode_sessions(db_path)
+    assert len(oc_sessions) == 1
+    assert oc_sessions[0].session_id == "opencode:ses_1"
+    assert oc_turns["opencode:ses_1"][0].tool_names == ("webfetch",)
+    assert "llama.cpp" in oc_turns["opencode:ses_1"][0].user_text

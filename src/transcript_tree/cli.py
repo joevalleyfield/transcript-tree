@@ -11,6 +11,8 @@ from transcript_tree.adapters import (
     discover_antigravity_sessions,
     discover_claude_sessions,
     discover_codex_sessions,
+    discover_opencode_sessions,
+    discover_pi_sessions,
     discover_toas_sessions,
 )
 from transcript_tree.ledger import InventoryLedger
@@ -33,6 +35,8 @@ def _default_source_roots() -> dict[str, list[Path]]:
         "codex": [home / ".codex" / "sessions"],
         "claude": [home / ".claude" / "projects"],
         "toas": [home / "Documents" / ".toas"],
+        "pi": [home / ".pi" / "agent" / "sessions"],
+        "opencode": [home / ".local" / "share" / "opencode" / "opencode.db"],
     }
 
 
@@ -52,6 +56,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--toas-root", type=Path, action="append", default=[])
     p_scan.add_argument("--codex-root", type=Path, action="append", default=[])
     p_scan.add_argument("--claude-root", type=Path, action="append", default=[])
+    p_scan.add_argument("--pi-root", type=Path, action="append", default=[])
+    p_scan.add_argument("--opencode-db", type=Path, action="append", default=[])
 
     p_pending = sub.add_parser("pending", help="Show pending turn/session/group work")
     p_pending.add_argument("--state-root", type=Path, default=_default_state_root())
@@ -99,13 +105,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "scan":
         any_explicit = any(
-            (args.antigravity_root, args.toas_root, args.codex_root, args.claude_root)
+            (
+                args.antigravity_root,
+                args.toas_root,
+                args.codex_root,
+                args.claude_root,
+                args.pi_root,
+                args.opencode_db,
+            )
         )
         defaults = _default_source_roots() if not any_explicit else {}
         antigravity_roots = args.antigravity_root or defaults.get("antigravity", [])
         toas_roots = args.toas_root or defaults.get("toas", [])
         codex_roots = args.codex_root or defaults.get("codex", [])
         claude_roots = args.claude_root or defaults.get("claude", [])
+        pi_roots = args.pi_root or defaults.get("pi", [])
+        opencode_dbs = args.opencode_db or defaults.get("opencode", [])
 
         sessions = []
         turns_by_session = {}
@@ -123,6 +138,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             turns_by_session.update(turns)
         for root in claude_roots:
             found, turns = discover_claude_sessions(root)
+            sessions.extend(found)
+            turns_by_session.update(turns)
+        for root in pi_roots:
+            found, turns = discover_pi_sessions(root)
+            sessions.extend(found)
+            turns_by_session.update(turns)
+        for db_path in opencode_dbs:
+            found, turns = discover_opencode_sessions(db_path)
             sessions.extend(found)
             turns_by_session.update(turns)
         diff = ledger.record_scan(sessions, turns_by_session)

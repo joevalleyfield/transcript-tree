@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -356,3 +357,197 @@ def _append_session(
 def _mtime_iso(path: Path) -> str:
     ts = path.stat().st_mtime
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _ms_to_iso(ms: float | None) -> str:
+    if not ms:
+        return ""
+    return datetime.fromtimestamp(float(ms) / 1000.0, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def parse_pi_jsonl(path: Path) -> list[TurnRecord]:
+    """Parse a pi agent JSONL session file into TurnRecords."""
+    turns: list[TurnRecord] = []
+    current_user: str | None = None
+    current_created = ""
+    assistant_parts: list[str] = []
+    tools: list[str] = []
+
+    def flush() -> None:
+        if current_user is None:
+            return
+        turns.append(
+            TurnRecord(
+                turn_index=len(turns),
+                created_at=current_created,
+                user_text=current_user,
+                assistant_text="\n".join(p for p in assistant_parts if p).strip(),
+                tool_names=tuple(dict.fromkeys(tools)),
+            )
+        )
+
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if entry.get("type") != "message":
+            continue
+        message = entry.get("message") or {}
+        role = message.get("role")
+        content = message.get("content", "")
+        if role == "user":
+            user_text = _extract_claude_text(content)
+            if not user_text:
+                continue
+            flush()
+            current_user = user_text
+            current_created = str(entry.get("timestamp", ""))
+            assistant_parts = []
+            tools = []
+        elif current_user is not None and role == "assistant" and isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "text" and block.get("text"):
+                    assistant_parts.append(str(block["text"]).strip())
+                elif btype == "toolCall" and block.get("name"):
+                    tools.append(str(block["name"]))
+
+    flush()
+    return turns
+
+
+def discover_pi_sessions(
+    pi_root: Path,
+) -> tuple[list[SessionRecord], dict[str, list[TurnRecord]]]:
+    """Discover pi agent JSONL sessions under ~/.pi/agent/sessions."""
+    sessions: list[SessionRecord] = []
+    turns_by_session: dict[str, list[TurnRecord]] = {}
+    if not pi_root.exists():
+        return sessions, turns_by_session
+
+    for log_path in sorted(pi_root.rglob("*.jsonl")):
+        turns = parse_pi_jsonl(log_path)
+        if not turns:
+            continue
+        session_id = f"pi:{log_path.parent.name}:{log_path.stem}"
+        _append_session(
+            sessions,
+            turns_by_session,
+            session_id=session_id,
+            source_kind="pi",
+            source_path=log_path,
+            turns=turns,
+        )
+
+    return sessions, turns_by_session
+
+
+def discover_opencode_sessions(
+    db_path: Path,
+) -> tuple[list[SessionRecord], dict[str, list[TurnRecord]]]:
+    """Discover OpenCode sessions from its SQLite database in read-only mode."""
+    sessions: list[SessionRecord] = []
+    turns_by_session: dict[str, list[TurnRecord]] = {}
+    if not db_path.exists():
+        return sessions, turns_by_session
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        cur = conn.cursor()
+        session_rows = cur.execute(
+            "SELECT id, directory, time_updated FROM session ORDER BY time_updated ASC, id ASC"
+        ).fetchall()
+        for sess_id, _directory, _time_updated in session_rows:
+            msg_rows = cur.execute(
+                "SELECT id, time_created, data FROM message "
+                "WHERE session_id = ? ORDER BY time_created ASC, id ASC",
+                (sess_id,),
+            ).fetchall()
+            part_rows = cur.execute(
+                "SELECT message_id, data FROM part "
+                "WHERE session_id = ? ORDER BY time_created ASC, id ASC",
+                (sess_id,),
+            ).fetchall()
+            parts_by_msg: dict[str, list[dict[str, object]]] = {}
+            for msg_id, part_raw in part_rows:
+                try:
+                    parts_by_msg.setdefault(msg_id, []).append(json.loads(part_raw))
+                except json.JSONDecodeError:
+                    continue
+
+            turns = _parse_opencode_turns(msg_rows, parts_by_msg)
+            if not turns:
+                continue
+            _append_session(
+                sessions,
+                turns_by_session,
+                session_id=f"opencode:{sess_id}",
+                source_kind="opencode",
+                source_path=db_path,
+                turns=turns,
+            )
+    finally:
+        conn.close()
+
+    return sessions, turns_by_session
+
+
+def _parse_opencode_turns(
+    msg_rows: list[tuple[str, int, str]],
+    parts_by_msg: dict[str, list[dict[str, object]]],
+) -> list[TurnRecord]:
+    turns: list[TurnRecord] = []
+    current_user: str | None = None
+    current_created = ""
+    assistant_parts: list[str] = []
+    tools: list[str] = []
+
+    def flush() -> None:
+        if current_user is None:
+            return
+        turns.append(
+            TurnRecord(
+                turn_index=len(turns),
+                created_at=current_created,
+                user_text=current_user,
+                assistant_text="\n".join(p for p in assistant_parts if p).strip(),
+                tool_names=tuple(dict.fromkeys(tools)),
+            )
+        )
+
+    for msg_id, time_created, msg_raw in msg_rows:
+        try:
+            msg_data = json.loads(msg_raw)
+        except json.JSONDecodeError:
+            continue
+        role = msg_data.get("role")
+        parts = parts_by_msg.get(msg_id, [])
+        if role == "user":
+            texts = [
+                str(p["text"]).strip() for p in parts if p.get("type") == "text" and p.get("text")
+            ]
+            user_text = "\n".join(texts).strip()
+            if not user_text:
+                continue
+            flush()
+            current_user = user_text
+            current_created = _ms_to_iso(time_created)
+            assistant_parts = []
+            tools = []
+        elif current_user is not None and role == "assistant":
+            for p in parts:
+                ptype = p.get("type")
+                if ptype == "text" and p.get("text"):
+                    assistant_parts.append(str(p["text"]).strip())
+                elif ptype == "tool" and p.get("tool"):
+                    tools.append(str(p["tool"]))
+
+    flush()
+    return turns

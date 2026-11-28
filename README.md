@@ -6,9 +6,9 @@ repository/code movement) by tracking **session transcripts** across sources
 and distilling them progressively—one bite at a time:
 
 1. **Unified Inventory & Watermarks:** Discovers sessions across Antigravity,
-   TOAS, Codex, and Claude Code, normalizes them into canonical turns, and
-   maintains a machine-local ledger of what has already been seen and up to
-   which turn/offset.
+   TOAS, Codex, Claude Code, `pi`, and OpenCode, normalizes them into canonical
+   turns, and maintains a machine-local ledger of what has already been seen
+   and up to which turn/offset.
 2. **Meta-Transcript Guard:** Sessions tagged `[transcript-tree:distillation]`
    (or invoking `transcript-distiller` / `transcript-tree next-window`) are
    recorded for provenance only and never recursively summarized.
@@ -32,14 +32,15 @@ ln -sfn /Users/tim/Documents/Projects/transcript-tree/skills/transcript-distille
 
 ```bash
 transcript-tree init
-transcript-tree scan        # defaults to Antigravity, Codex, Claude, and ~/Documents/.toas
+transcript-tree scan        # defaults to Antigravity, Codex, Claude, pi, OpenCode, and ~/Documents/.toas
 transcript-tree pending
 transcript-tree refine --dry-run
 transcript-tree show --resolution group
 ```
 
-Pass explicit `--antigravity-root`, `--codex-root`, `--claude-root`, or
-`--toas-root` flags to override the default roots.
+Pass explicit `--antigravity-root`, `--codex-root`, `--claude-root`,
+`--pi-root`, `--opencode-db`, or `--toas-root` flags to override the default
+roots.
 
 ## Skill-Driven Starter Loop (2–3 Bites)
 
