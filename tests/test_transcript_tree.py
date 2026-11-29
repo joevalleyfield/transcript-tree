@@ -521,4 +521,7 @@ def test_codex_auto_approval_traffic_is_recorded_but_not_queued(tmp_path: Path) 
     ledger.init()
     ledger.record_scan(sessions, turns)
     assert "codex:rollout-approval" in ledger.entries()
-    assert ledger.pending_work()["pending_turns"] == []
+    pending = ledger.pending_work()
+    assert pending["pending_turns"] == []
+    assert pending["summary"]["skipped"] == {"auto_approval": 1}
+    assert pending["summary"]["total_work_sessions"] == 0

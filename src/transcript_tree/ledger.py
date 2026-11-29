@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -52,16 +56,28 @@ class InventoryLedger:
     def __init__(self, state_root: Path) -> None:
         self.state_root = state_root
         self.inventory_path = state_root / "inventory.json"
+        self.lock_path = state_root / ".inventory.lock"
         self.turns_dir = state_root / "turns"
         self.nodes_dir = state_root / "nodes"
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        self.state_root.mkdir(parents=True, exist_ok=True)
+        with self.lock_path.open("a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def init(self) -> None:
         self.state_root.mkdir(parents=True, exist_ok=True)
         self.turns_dir.mkdir(exist_ok=True)
         for res in ("turn", "session", "group"):
             (self.nodes_dir / res).mkdir(parents=True, exist_ok=True)
-        if not self.inventory_path.exists():
-            self._write_inventory({"entries": {}, "group_watermarks": {}})
+        with self._locked():
+            if not self.inventory_path.exists():
+                self._write_inventory({"entries": {}, "group_watermarks": {}})
 
     def _read_inventory(self) -> dict[str, Any]:
         if not self.inventory_path.exists():
@@ -71,9 +87,9 @@ class InventoryLedger:
         return json.loads(self.inventory_path.read_text(encoding="utf-8"))
 
     def _write_inventory(self, data: dict[str, Any]) -> None:
-        self.inventory_path.write_text(
-            json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        tmp_path = self.state_root / f".inventory.{os.getpid()}.tmp"
+        tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp_path, self.inventory_path)
 
     def entries(self) -> dict[str, WatermarkEntry]:
         raw = self._read_inventory()
@@ -83,16 +99,26 @@ class InventoryLedger:
         return dict(self._read_inventory().get("group_watermarks", {}))
 
     def set_group_watermark(self, group_key: str, digest: str) -> None:
-        raw = self._read_inventory()
-        raw.setdefault("group_watermarks", {})[group_key] = digest
-        self._write_inventory(raw)
+        with self._locked():
+            raw = self._read_inventory()
+            raw.setdefault("group_watermarks", {})[group_key] = digest
+            self._write_inventory(raw)
 
     def update_entry(self, entry: WatermarkEntry) -> None:
-        raw = self._read_inventory()
-        raw.setdefault("entries", {})[entry.session.session_id] = entry.to_dict()
-        self._write_inventory(raw)
+        with self._locked():
+            raw = self._read_inventory()
+            raw.setdefault("entries", {})[entry.session.session_id] = entry.to_dict()
+            self._write_inventory(raw)
 
     def record_scan(
+        self,
+        sessions: list[SessionRecord],
+        turns_by_session: dict[str, list[TurnRecord]],
+    ) -> ScanDiff:
+        with self._locked():
+            return self._record_scan_unlocked(sessions, turns_by_session)
+
+    def _record_scan_unlocked(
         self,
         sessions: list[SessionRecord],
         turns_by_session: dict[str, list[TurnRecord]],
@@ -219,14 +245,43 @@ class InventoryLedger:
             if group_watermarks.get(group_key) != digest:
                 pending_groups.append(group_key)
 
+        work_entries = [e for e in entries.values() if e.session.session_kind == "work"]
+        done_turns = sum(min(e.summarized_turn_count, e.session.turn_count) for e in work_entries)
+        total_turns = sum(e.session.turn_count for e in work_entries)
+        turn_complete_sessions = sum(
+            1 for e in work_entries if e.summarized_turn_count >= e.session.turn_count
+        )
+        done_sessions = sum(
+            1 for e in work_entries if e.session_summary_turn_count >= e.session.turn_count
+        )
+        skipped: dict[str, int] = {}
+        for e in entries.values():
+            if e.session.session_kind != "work":
+                skipped[e.session.session_kind] = skipped.get(e.session.session_kind, 0) + 1
+
         return {
             "pending_turns": pending_turns,
             "pending_sessions": pending_sessions,
             "pending_groups": pending_groups,
+            "summary": {
+                "done_turns": done_turns,
+                "total_turns": total_turns,
+                "pending_turn_count": max(0, total_turns - done_turns),
+                "turn_complete_sessions": turn_complete_sessions,
+                "done_sessions": done_sessions,
+                "total_work_sessions": len(work_entries),
+                "total_groups": len(sessions_by_group),
+                "pending_group_count": len(pending_groups),
+                "skipped": skipped,
+            },
         }
 
     def reset_watermarks(self, *, extractive_only: bool = True) -> dict[str, int]:
         """Reset watermarks so sessions can be re-distilled."""
+        with self._locked():
+            return self._reset_watermarks_unlocked(extractive_only=extractive_only)
+
+    def _reset_watermarks_unlocked(self, *, extractive_only: bool = True) -> dict[str, int]:
         raw = self._read_inventory()
         entries_raw = raw.get("entries", {})
         reset_sessions = 0

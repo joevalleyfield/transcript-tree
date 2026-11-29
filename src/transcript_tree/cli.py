@@ -174,11 +174,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.json:
             print(json.dumps(pending, indent=2))
         else:
+            s = pending["summary"]
+            pct = (100.0 * s["done_turns"] / s["total_turns"]) if s["total_turns"] else 100.0
             print(
-                f"pending: {len(pending['pending_turns'])} session(s) with turns, "
-                f"{len(pending['pending_sessions'])} session roll-up(s), "
-                f"{len(pending['pending_groups'])} group roll-up(s)"
+                f"turns: {s['done_turns']} / {s['total_turns']} ({pct:.1f}%, "
+                f"{s['pending_turn_count']} pending) | "
+                f"sessions: {s['done_sessions']} / {s['total_work_sessions']} "
+                f"({s['turn_complete_sessions']} turn-complete) | "
+                f"groups: {s['total_groups'] - s['pending_group_count']} / {s['total_groups']}"
             )
+            if s["skipped"]:
+                skipped_str = ", ".join(f"{v} {k}" for k, v in sorted(s["skipped"].items()))
+                print(f"skipped: {skipped_str}")
         return 0
 
     if args.command == "refine":

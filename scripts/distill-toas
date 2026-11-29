@@ -2,9 +2,10 @@
 set -euo pipefail
 
 # Bounded outer distillation loop for transcript-tree using `toas step`.
-# Usage: scripts/distill-toas [--count N] [--state-root PATH]
+# Usage: scripts/distill-toas [--count N] [--state-root PATH] [--scan-interval SEC]
 
 count=3
+scan_interval=300
 state_root="${TRANSCRIPT_TREE_STATE_ROOT:-$HOME/.local/state/transcript-tree}"
 
 while [ $# -gt 0 ]; do
@@ -17,8 +18,12 @@ while [ $# -gt 0 ]; do
       state_root="$2"
       shift 2
       ;;
+    --scan-interval)
+      scan_interval="$2"
+      shift 2
+      ;;
     --help|-h)
-      echo "Usage: $0 [--count N] [--state-root PATH]"
+      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC]"
       exit 0
       ;;
     *)
@@ -27,6 +32,34 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+pending_windows() {
+  transcript-tree pending --state-root "$state_root" --json | python3 -c '
+import json, sys
+p = json.load(sys.stdin)
+s = p.get("summary", {})
+turns = s.get("pending_turn_count", 0)
+sessions = s.get("total_work_sessions", 0) - s.get("done_sessions", 0)
+groups = s.get("pending_group_count", 0)
+print(max(0, turns + sessions + groups))
+'
+}
+
+format_eta() {
+  python3 -c '
+import sys
+sec = float(sys.argv[1])
+if sec < 60:
+    print(f"{int(round(sec))}s")
+elif sec < 3600:
+    m, s = divmod(int(round(sec)), 60)
+    print(f"{m}m {s}s")
+else:
+    h, rem = divmod(int(round(sec)), 3600)
+    m = rem // 60
+    print(f"{h}h {m}m")
+' "$1"
+}
 
 system_seed=""
 if command -v toas >/dev/null 2>&1; then
@@ -40,14 +73,31 @@ ${no_tools}
   fi
 fi
 
+remaining=$(pending_windows)
+target=$(( count < remaining ? count : remaining ))
+start_ts=$(date +%s)
+last_scan_ts=$start_ts
+done_count=0
+
 for i in $(seq 1 "$count"); do
+  now_ts=$(date +%s)
+  if [ "$scan_interval" -gt 0 ] && [ $((now_ts - last_scan_ts)) -ge "$scan_interval" ]; then
+    echo "[scan] Refreshing transcript inventory..."
+    transcript-tree scan --state-root "$state_root" >/dev/null
+    last_scan_ts=$(date +%s)
+    remaining=$(pending_windows)
+    total_possible=$((done_count + remaining))
+    target=$(( count < total_possible ? count : total_possible ))
+  fi
+
   win=$(transcript-tree next-window --state-root "$state_root")
   status=$(printf '%s' "$win" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
   if [ "$status" = "idle" ]; then
-    echo "[$i/$count] Queue idle."
+    echo "[$done_count/$target] Queue idle."
     break
   fi
 
+  iter_start=$(date +%s)
   sess="/tmp/toas-distill-$$-$i.md"
   trap 'rm -f "$sess"' EXIT
 
@@ -94,7 +144,7 @@ head = (p.get("user_text") if isinstance(p, dict) else str(p)) or ""
 head = head[:160].replace("\n", " ")
 print("[fallback]", w["resolution"], w["target_id"], str(w["start_turn"]) + ".." + str(w["end_turn"]) + ":", head)
 ')
-    echo "[$i/$count] Empty summary from toas; recorded fallback." >&2
+    echo "[$done_count/$target] Empty summary from toas; recorded fallback." >&2
   fi
 
   python3 -c '
@@ -113,5 +163,13 @@ subprocess.run([
 ' "$win" "$summary" "$state_root"
 
   rm -f "$sess"
-  echo "[$i/$count] Recorded window."
+  done_count=$((done_count + 1))
+  iter_end=$(date +%s)
+  iter_sec=$((iter_end - iter_start))
+  elapsed=$((iter_end - start_ts))
+  rate=$(python3 -c 'import sys; print(f"{float(sys.argv[1])/max(1,int(sys.argv[2])):.1f}")' "$elapsed" "$done_count")
+  rem_target=$((target > done_count ? target - done_count : 0))
+  eta_sec=$(python3 -c 'import sys; print(float(sys.argv[1])*int(sys.argv[2]))' "$rate" "$rem_target")
+  eta_str=$(format_eta "$eta_sec")
+  echo "[$done_count/$target] Recorded (${iter_sec}s, avg ${rate}s/win, ETA ~${eta_str})."
 done
