@@ -120,6 +120,8 @@ class InventoryLedger:
                     entry.session = session
                 else:
                     unchanged_sessions.append(sid)
+                    if entry.session.session_kind != session.session_kind:
+                        entry.session = session
             if session.session_kind == "distillation":
                 entry.summarized_turn_count = session.turn_count
                 entry.session_summary_turn_count = session.turn_count
@@ -136,6 +138,9 @@ class InventoryLedger:
                         created_at=session.updated_at,
                     )
                 )
+            elif session.session_kind == "auto_approval":
+                entry.summarized_turn_count = session.turn_count
+                entry.session_summary_turn_count = session.turn_count
             entries_raw[sid] = entry.to_dict()
             self._save_turns(sid, turns)
 
@@ -183,7 +188,7 @@ class InventoryLedger:
 
         for sid in sorted(entries):
             entry = entries[sid]
-            if entry.session.session_kind == "distillation":
+            if entry.session.session_kind != "work":
                 continue
             sessions_by_group.setdefault(entry.session.group_key, []).append(entry)
             if entry.summarized_turn_count < entry.session.turn_count:
@@ -235,7 +240,7 @@ class InventoryLedger:
 
         for sid, entry_dict in entries_raw.items():
             entry = WatermarkEntry.from_dict(entry_dict)
-            if entry.session.session_kind == "distillation":
+            if entry.session.session_kind != "work":
                 continue
             if not extractive_only:
                 entry.summarized_turn_count = 0

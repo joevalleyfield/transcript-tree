@@ -96,7 +96,7 @@ class ProgressiveRefiner:
         for sid in sorted(entries):
             entry = entries[sid]
             if (
-                entry.session.session_kind == "distillation"
+                entry.session.session_kind != "work"
                 or entry.summarized_turn_count >= entry.session.turn_count
             ):
                 continue
@@ -137,7 +137,7 @@ class ProgressiveRefiner:
         for sid in sorted(entries):
             entry = entries[sid]
             if (
-                entry.session.session_kind == "distillation"
+                entry.session.session_kind != "work"
                 or entry.session_summary_turn_count >= entry.summarized_turn_count
             ):
                 continue
@@ -184,7 +184,7 @@ class ProgressiveRefiner:
 
         by_group: dict[str, list[SummaryNode]] = {}
         for entry in entries.values():
-            if entry.session.session_kind == "distillation":
+            if entry.session.session_kind != "work":
                 continue
             node = session_nodes.get(entry.session.session_id)
             if node is not None:
@@ -277,8 +277,8 @@ def next_window(
             n
             for n in ledger.load_nodes("session")
             if n.target_id in entries
+            and entries[n.target_id].session.session_kind == "work"
             and entries[n.target_id].session.group_key == group_key
-            and entries[n.target_id].session.session_kind != "distillation"
         ]
         digest = stable_hash(
             [n.source_hashes for n in session_nodes] + [n.end_turn for n in session_nodes]

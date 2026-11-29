@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261129-skip-auto-approval-traffic` — Classified Codex auto-approval review sessions as `auto_approval` so they are counted in `inventory.json` and skipped from `pending_work()` and distillation.
 - `261128-source-timestamp-and-verbatim-user-text` — Added `source_timestamp` and verbatim `user_text` to `SummaryNode`, populated automatically in `record_node` / `ProgressiveRefiner`, filtered Codex harness boilerplate, and updated `show`.
 - `261128-fix-dry-run-and-reset-watermarks` — Fixed `refine --dry-run` so it does not mutate watermarks/nodes, and added `reset-watermarks [--extractive-only | --all]`.
 - `261128-add-distill-toas-script` — Added executable `scripts/distill-toas` seeding `## TOAS:SYSTEM` via `toas prompt`, and updated `README.md`.
