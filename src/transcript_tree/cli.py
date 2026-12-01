@@ -9,6 +9,7 @@ from pathlib import Path
 
 from transcript_tree.adapters import (
     discover_antigravity_sessions,
+    discover_chatgpt_sessions,
     discover_claude_sessions,
     discover_codex_sessions,
     discover_opencode_sessions,
@@ -58,6 +59,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--claude-root", type=Path, action="append", default=[])
     p_scan.add_argument("--pi-root", type=Path, action="append", default=[])
     p_scan.add_argument("--opencode-db", type=Path, action="append", default=[])
+    p_scan.add_argument("--chatgpt-root", type=Path, action="append", default=[])
 
     p_pending = sub.add_parser("pending", help="Show pending turn/session/group work")
     p_pending.add_argument("--state-root", type=Path, default=_default_state_root())
@@ -129,6 +131,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.claude_root,
                 args.pi_root,
                 args.opencode_db,
+                args.chatgpt_root,
             )
         )
         defaults = _default_source_roots() if not any_explicit else {}
@@ -138,6 +141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         claude_roots = args.claude_root or defaults.get("claude", [])
         pi_roots = args.pi_root or defaults.get("pi", [])
         opencode_dbs = args.opencode_db or defaults.get("opencode", [])
+        chatgpt_roots = args.chatgpt_root
 
         sessions = []
         turns_by_session = {}
@@ -163,6 +167,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             turns_by_session.update(turns)
         for db_path in opencode_dbs:
             found, turns = discover_opencode_sessions(db_path)
+            sessions.extend(found)
+            turns_by_session.update(turns)
+        for root in chatgpt_roots:
+            found, turns = discover_chatgpt_sessions(root)
             sessions.extend(found)
             turns_by_session.update(turns)
         diff = ledger.record_scan(sessions, turns_by_session)

@@ -628,3 +628,136 @@ def _parse_opencode_turns(
 
     flush()
     return turns
+
+
+def _sec_to_iso(sec: float | None) -> str:
+    if not sec:
+        return ""
+    return datetime.fromtimestamp(float(sec), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _extract_chatgpt_parts(content: dict[str, object]) -> str:
+    parts = content.get("parts")
+    if isinstance(parts, list):
+        texts = []
+        for part in parts:
+            if isinstance(part, str) and part.strip():
+                texts.append(part.strip())
+            elif isinstance(part, dict) and part.get("text"):
+                texts.append(str(part["text"]).strip())
+        return "\n".join(texts).strip()
+    if isinstance(content.get("text"), str):
+        return str(content["text"]).strip()
+    return ""
+
+
+def parse_chatgpt_conversation(conv: dict[str, object]) -> list[TurnRecord]:
+    """Parse one ChatGPT export conversation object into TurnRecords."""
+    mapping = conv.get("mapping")
+    if not isinstance(mapping, dict):
+        return []
+
+    chain: list[dict[str, object]] = []
+    node_id = conv.get("current_node")
+    visited: set[str] = set()
+    while isinstance(node_id, str) and node_id in mapping and node_id not in visited:
+        visited.add(node_id)
+        node = mapping[node_id]
+        if isinstance(node, dict):
+            chain.append(node)
+            node_id = node.get("parent")
+        else:
+            break
+    chain.reverse()
+
+    turns: list[TurnRecord] = []
+    current_user: str | None = None
+    current_created = ""
+    assistant_parts: list[str] = []
+    tools: list[str] = []
+
+    def flush() -> None:
+        if current_user is None:
+            return
+        turns.append(
+            TurnRecord(
+                turn_index=len(turns),
+                created_at=current_created,
+                user_text=current_user,
+                assistant_text="\n".join(p for p in assistant_parts if p).strip(),
+                tool_names=tuple(dict.fromkeys(tools)),
+            )
+        )
+
+    raw_fallback = conv.get("update_time") or conv.get("create_time")
+    fallback_ts = _sec_to_iso(raw_fallback if isinstance(raw_fallback, (int, float)) else None)
+    for node in chain:
+        msg = node.get("message")
+        if not isinstance(msg, dict):
+            continue
+        meta = msg.get("metadata") or {}
+        if isinstance(meta, dict) and meta.get("is_visually_hidden_from_conversation"):
+            continue
+        author = msg.get("author") or {}
+        role = author.get("role") if isinstance(author, dict) else None
+        content = msg.get("content") or {}
+        text = _extract_chatgpt_parts(content) if isinstance(content, dict) else ""
+        raw_ts = msg.get("create_time")
+        msg_ts = _sec_to_iso(raw_ts if isinstance(raw_ts, (int, float)) else None) or fallback_ts
+
+        if role == "user":
+            if not text:
+                continue
+            flush()
+            current_user = text
+            current_created = msg_ts
+            assistant_parts = []
+            tools = []
+        elif current_user is not None:
+            if role == "assistant" and text:
+                assistant_parts.append(text)
+            elif role == "tool" and isinstance(author, dict) and author.get("name"):
+                tools.append(str(author["name"]))
+
+    flush()
+    return turns
+
+
+def discover_chatgpt_sessions(
+    export_root: Path,
+) -> tuple[list[SessionRecord], dict[str, list[TurnRecord]]]:
+    """Discover ChatGPT conversations from conversations.json / conversations-*.json."""
+    sessions: list[SessionRecord] = []
+    turns_by_session: dict[str, list[TurnRecord]] = {}
+    if not export_root.exists():
+        return sessions, turns_by_session
+
+    json_files = sorted(
+        {*export_root.glob("conversations.json"), *export_root.glob("conversations-*.json")}
+    )
+    for json_path in json_files:
+        try:
+            items = json.loads(json_path.read_text(encoding="utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(items, list):
+            continue
+        for conv in items:
+            if not isinstance(conv, dict):
+                continue
+            conv_id = str(conv.get("conversation_id") or conv.get("id") or "")
+            if not conv_id:
+                continue
+            turns = parse_chatgpt_conversation(conv)
+            if not turns:
+                continue
+            _append_session(
+                sessions,
+                turns_by_session,
+                session_id=f"chatgpt:{conv_id}",
+                source_kind="chatgpt",
+                source_path=json_path,
+                turns=turns,
+            )
+
+    return sessions, turns_by_session

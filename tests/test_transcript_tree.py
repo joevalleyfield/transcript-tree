@@ -10,6 +10,7 @@ import pytest
 
 from transcript_tree.adapters import (
     discover_antigravity_sessions,
+    discover_chatgpt_sessions,
     discover_claude_sessions,
     discover_codex_sessions,
     discover_opencode_sessions,
@@ -525,3 +526,53 @@ def test_codex_auto_approval_traffic_is_recorded_but_not_queued(tmp_path: Path) 
     assert pending["pending_turns"] == []
     assert pending["summary"]["skipped"] == {"auto_approval": 1}
     assert pending["summary"]["total_work_sessions"] == 0
+
+
+def test_chatgpt_export_adapter(tmp_path: Path) -> None:
+    export_dir = tmp_path / "chatgpt-export"
+    export_dir.mkdir()
+    conv = {
+        "conversation_id": "conv-abc",
+        "title": "Poly1d",
+        "create_time": 1689009388.0,
+        "update_time": 1689009766.0,
+        "current_node": "n3",
+        "mapping": {
+            "n0": {"id": "n0", "parent": None, "message": None},
+            "n1": {
+                "id": "n1",
+                "parent": "n0",
+                "message": {
+                    "author": {"role": "user"},
+                    "create_time": 1689009390.0,
+                    "content": {"content_type": "text", "parts": ["Explain poly1d"]},
+                },
+            },
+            "n2": {
+                "id": "n2",
+                "parent": "n1",
+                "message": {
+                    "author": {"role": "tool", "name": "python"},
+                    "create_time": 1689009395.0,
+                    "content": {"content_type": "text", "parts": ["ignored tool output"]},
+                },
+            },
+            "n3": {
+                "id": "n3",
+                "parent": "n2",
+                "message": {
+                    "author": {"role": "assistant"},
+                    "create_time": 1689009400.0,
+                    "content": {"content_type": "text", "parts": ["Here is how poly1d works."]},
+                },
+            },
+        },
+    }
+    (export_dir / "conversations-000.json").write_text(json.dumps([conv]), encoding="utf-8")
+    sessions, turns = discover_chatgpt_sessions(export_dir)
+    assert len(sessions) == 1
+    assert sessions[0].session_id == "chatgpt:conv-abc"
+    assert sessions[0].group_key == "2023-07-10"
+    assert turns["chatgpt:conv-abc"][0].user_text == "Explain poly1d"
+    assert turns["chatgpt:conv-abc"][0].tool_names == ("python",)
+    assert turns["chatgpt:conv-abc"][0].assistant_text == "Here is how poly1d works."

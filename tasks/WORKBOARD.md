@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261130-add-chatgpt-export-adapter` — Added ChatGPT data-export adapter (`conversations.json` / `conversations-*.json`) and `--chatgpt-root` CLI flag.
 - `261129-progress-eta-locking-and-rescan` — Added `fcntl.flock` + atomic `inventory.json` writes, full turn/session/group denominators to `pending`, and periodic `scan` + `min(requested, pending)` + ETA to `scripts/distill-toas`.
 - `261129-skip-auto-approval-traffic` — Classified Codex auto-approval review sessions as `auto_approval` so they are counted in `inventory.json` and skipped from `pending_work()` and distillation.
 - `261128-source-timestamp-and-verbatim-user-text` — Added `source_timestamp` and verbatim `user_text` to `SummaryNode`, populated automatically in `record_node` / `ProgressiveRefiner`, filtered Codex harness boilerplate, and updated `show`.

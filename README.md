@@ -39,8 +39,8 @@ transcript-tree show --resolution group
 ```
 
 Pass explicit `--antigravity-root`, `--codex-root`, `--claude-root`,
-`--pi-root`, `--opencode-db`, or `--toas-root` flags to override the default
-roots.
+`--pi-root`, `--opencode-db`, `--chatgpt-root`, or `--toas-root` flags to
+override or supplement the default roots.
 
 ## Skill-Driven Starter Loop (2–3 Bites)
 
