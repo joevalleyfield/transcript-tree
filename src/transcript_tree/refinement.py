@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from transcript_tree.ledger import InventoryLedger
-from transcript_tree.models import Resolution, SessionRecord, SummaryNode, TurnRecord, stable_hash
+from transcript_tree.models import (
+    Resolution,
+    SessionRecord,
+    SummaryNode,
+    TurnRecord,
+    period_key,
+    stable_hash,
+)
 
 
 class Summarizer(Protocol):
@@ -302,21 +309,21 @@ def next_window(
         group_nodes = ledger.load_nodes("group")
         buckets: dict[str, list[SummaryNode]] = {}
         for node in group_nodes:
-            key = _period_key(node.target_id, stage)
+            key = period_key(node.target_id, stage)
             if key:
                 buckets.setdefault(key, []).append(node)
         watermarks = ledger.period_watermarks(stage)
         prior_nodes = {n.target_id: n for n in ledger.load_nodes(stage)}
-        for period_key in sorted(buckets):
-            days = sorted(buckets[period_key], key=lambda n: n.target_id)
+        for p_key in sorted(buckets):
+            days = sorted(buckets[p_key], key=lambda n: n.target_id)
             digest = stable_hash([(d.target_id, d.source_hashes) for d in days])
-            if watermarks.get(period_key) == digest:
+            if watermarks.get(p_key) == digest:
                 continue
-            prior = prior_nodes.get(period_key)
+            prior = prior_nodes.get(p_key)
             return {
                 "status": "ok",
                 "resolution": stage,
-                "target_id": period_key,
+                "target_id": p_key,
                 "start_turn": 0,
                 "end_turn": len(days) - 1,
                 "source_hashes": [digest],
@@ -325,20 +332,6 @@ def next_window(
             }
 
     return {"status": "idle"}
-
-
-def _period_key(day_str: str, period: str) -> str:
-    if len(day_str) < 10:
-        return ""
-    if period == "monthly":
-        return day_str[:7]
-    if period == "weekly":
-        try:
-            iso = date.fromisoformat(day_str[:10]).isocalendar()
-            return f"{iso[0]:04d}-W{iso[1]:02d}"
-        except ValueError:
-            return ""
-    return ""
 
 
 def record_node(

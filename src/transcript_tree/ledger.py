@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from transcript_tree.models import SessionRecord, SummaryNode, TurnRecord, stable_hash
+from transcript_tree.models import SessionRecord, SummaryNode, TurnRecord, period_key, stable_hash
 
 
 @dataclass
@@ -268,6 +268,10 @@ class InventoryLedger:
             if e.session.session_kind != "work":
                 skipped[e.session.session_kind] = skipped.get(e.session.session_kind, 0) + 1
 
+        group_nodes = self.load_nodes("group")
+        weekly_counts = self._pending_period_counts(group_nodes, "weekly")
+        monthly_counts = self._pending_period_counts(group_nodes, "monthly")
+
         return {
             "pending_turns": pending_turns,
             "pending_sessions": pending_sessions,
@@ -281,9 +285,30 @@ class InventoryLedger:
                 "total_work_sessions": len(work_entries),
                 "total_groups": len(sessions_by_group),
                 "pending_group_count": len(pending_groups),
+                "total_weekly": weekly_counts[0],
+                "pending_weekly_count": weekly_counts[1],
+                "total_monthly": monthly_counts[0],
+                "pending_monthly_count": monthly_counts[1],
                 "skipped": skipped,
             },
         }
+
+    def _pending_period_counts(
+        self, group_nodes: list[SummaryNode], period: str
+    ) -> tuple[int, int]:
+        buckets: dict[str, list[SummaryNode]] = {}
+        for node in group_nodes:
+            key = period_key(node.target_id, period)
+            if key:
+                buckets.setdefault(key, []).append(node)
+        watermarks = self.period_watermarks(period)
+        pending = 0
+        for key, days in buckets.items():
+            ordered = sorted(days, key=lambda n: n.target_id)
+            digest = stable_hash([(d.target_id, d.source_hashes) for d in ordered])
+            if watermarks.get(key) != digest:
+                pending += 1
+        return len(buckets), pending
 
     def reset_watermarks(self, *, extractive_only: bool = True) -> dict[str, int]:
         """Reset watermarks so sessions can be re-distilled."""

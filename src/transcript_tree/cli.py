@@ -219,7 +219,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{s['pending_turn_count']} pending) | "
                 f"sessions: {s['done_sessions']} / {s['total_work_sessions']} "
                 f"({s['turn_complete_sessions']} turn-complete) | "
-                f"groups: {s['total_groups'] - s['pending_group_count']} / {s['total_groups']}"
+                f"groups: {s['total_groups'] - s['pending_group_count']} / {s['total_groups']} | "
+                f"weekly: {s['total_weekly'] - s['pending_weekly_count']} / {s['total_weekly']} | "
+                f"monthly: {s['total_monthly'] - s['pending_monthly_count']} / {s['total_monthly']}"
             )
             if s["skipped"]:
                 skipped_str = ", ".join(f"{v} {k}" for k, v in sorted(s["skipped"].items()))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from hashlib import sha256
 from typing import Any, Literal
 
@@ -14,6 +15,21 @@ def stable_hash(payload: Any) -> str:
     """Return a deterministic short SHA-256 hex digest for JSON-serializable data."""
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return sha256(encoded).hexdigest()[:16]
+
+
+def period_key(day_str: str, period: str) -> str:
+    """Map a YYYY-MM-DD day key to its ISO week (YYYY-Www) or month (YYYY-MM)."""
+    if len(day_str) < 10:
+        return ""
+    if period == "monthly":
+        return day_str[:7]
+    if period == "weekly":
+        try:
+            iso = date.fromisoformat(day_str[:10]).isocalendar()
+            return f"{iso[0]:04d}-W{iso[1]:02d}"
+        except ValueError:
+            return ""
+    return ""
 
 
 @dataclass(frozen=True)

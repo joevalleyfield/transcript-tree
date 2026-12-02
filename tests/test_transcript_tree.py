@@ -616,6 +616,8 @@ def test_fts5_search_and_weekly_monthly_rollups(tmp_path: Path, capsys) -> None:
     assert main(["scan", "--state-root", str(state), "--chatgpt-root", str(export_dir)]) == 0
     assert main(["refine", "--state-root", str(state)]) == 0
     capsys.readouterr()
+    assert InventoryLedger(state).pending_work()["summary"]["pending_monthly_count"] == 1
+    assert InventoryLedger(state).pending_work()["summary"]["pending_weekly_count"] == 1
 
     # Weekly & monthly roll-ups from daily group
     assert main(["next-window", "--state-root", str(state), "--stage", "weekly"]) == 0
