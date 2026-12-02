@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261202-fts5-search-and-period-rollups` — Added derived SQLite `FTS5` `search` + `reindex` commands and `weekly` (`YYYY-Www`) / `monthly` (`YYYY-MM`) roll-up stages across `next-window`, `record-node`, `show`, and `scripts/distill-toas`.
 - `261130-add-chatgpt-export-adapter` — Added ChatGPT data-export adapter (`conversations.json` / `conversations-*.json`) and `--chatgpt-root` CLI flag.
 - `261129-progress-eta-locking-and-rescan` — Added `fcntl.flock` + atomic `inventory.json` writes, full turn/session/group denominators to `pending`, and periodic `scan` + `min(requested, pending)` + ETA to `scripts/distill-toas`.
 - `261129-skip-auto-approval-traffic` — Classified Codex auto-approval review sessions as `auto_approval` so they are counted in `inventory.json` and skipped from `pending_work()` and distillation.

@@ -51,7 +51,10 @@ persists via `record-node`):
 
 ```bash
 ./scripts/distill-toas --count 3
-transcript-tree show --resolution session
+./scripts/distill-toas --stage monthly --count 50
+transcript-tree show --resolution monthly
+transcript-tree reindex
+transcript-tree search "lossless" --resolution session
 ```
 
 See [skills/transcript-distiller/SKILL.md](skills/transcript-distiller/SKILL.md)

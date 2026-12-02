@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Protocol
 
 from transcript_tree.ledger import InventoryLedger
@@ -298,7 +298,47 @@ def next_window(
             ],
         }
 
+    if stage in ("weekly", "monthly"):
+        group_nodes = ledger.load_nodes("group")
+        buckets: dict[str, list[SummaryNode]] = {}
+        for node in group_nodes:
+            key = _period_key(node.target_id, stage)
+            if key:
+                buckets.setdefault(key, []).append(node)
+        watermarks = ledger.period_watermarks(stage)
+        prior_nodes = {n.target_id: n for n in ledger.load_nodes(stage)}
+        for period_key in sorted(buckets):
+            days = sorted(buckets[period_key], key=lambda n: n.target_id)
+            digest = stable_hash([(d.target_id, d.source_hashes) for d in days])
+            if watermarks.get(period_key) == digest:
+                continue
+            prior = prior_nodes.get(period_key)
+            return {
+                "status": "ok",
+                "resolution": stage,
+                "target_id": period_key,
+                "start_turn": 0,
+                "end_turn": len(days) - 1,
+                "source_hashes": [digest],
+                "context": [prior.text[:max_chars]] if prior else [],
+                "payload": [{"day": d.target_id, "summary": d.text[:max_chars]} for d in days],
+            }
+
     return {"status": "idle"}
+
+
+def _period_key(day_str: str, period: str) -> str:
+    if len(day_str) < 10:
+        return ""
+    if period == "monthly":
+        return day_str[:7]
+    if period == "weekly":
+        try:
+            iso = date.fromisoformat(day_str[:10]).isocalendar()
+            return f"{iso[0]:04d}-W{iso[1]:02d}"
+        except ValueError:
+            return ""
+    return ""
 
 
 def record_node(
@@ -336,6 +376,8 @@ def record_node(
             if e.session.group_key == target_id and e.session.updated_at
         ]
         source_timestamp = max(group_sessions) if group_sessions else target_id
+    elif resolution in ("weekly", "monthly"):
+        source_timestamp = target_id
 
     node = SummaryNode(
         node_id=node_id,
@@ -362,6 +404,9 @@ def record_node(
     elif resolution == "group":
         digest = source_hashes[0] if source_hashes else stable_hash(text)
         ledger.set_group_watermark(target_id, digest)
+    elif resolution in ("weekly", "monthly"):
+        digest = source_hashes[0] if source_hashes else stable_hash(text)
+        ledger.set_period_watermark(resolution, target_id, digest)
 
     return node
 

@@ -73,7 +73,7 @@ class InventoryLedger:
     def init(self) -> None:
         self.state_root.mkdir(parents=True, exist_ok=True)
         self.turns_dir.mkdir(exist_ok=True)
-        for res in ("turn", "session", "group"):
+        for res in ("turn", "session", "group", "weekly", "monthly"):
             (self.nodes_dir / res).mkdir(parents=True, exist_ok=True)
         with self._locked():
             if not self.inventory_path.exists():
@@ -102,6 +102,15 @@ class InventoryLedger:
         with self._locked():
             raw = self._read_inventory()
             raw.setdefault("group_watermarks", {})[group_key] = digest
+            self._write_inventory(raw)
+
+    def period_watermarks(self, period: str) -> dict[str, str]:
+        return dict(self._read_inventory().get(f"{period}_watermarks", {}))
+
+    def set_period_watermark(self, period: str, key: str, digest: str) -> None:
+        with self._locked():
+            raw = self._read_inventory()
+            raw.setdefault(f"{period}_watermarks", {})[key] = digest
             self._write_inventory(raw)
 
     def update_entry(self, entry: WatermarkEntry) -> None:

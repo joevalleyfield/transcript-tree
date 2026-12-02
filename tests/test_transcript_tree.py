@@ -576,3 +576,148 @@ def test_chatgpt_export_adapter(tmp_path: Path) -> None:
     assert turns["chatgpt:conv-abc"][0].user_text == "Explain poly1d"
     assert turns["chatgpt:conv-abc"][0].tool_names == ("python",)
     assert turns["chatgpt:conv-abc"][0].assistant_text == "Here is how poly1d works."
+
+
+def test_fts5_search_and_weekly_monthly_rollups(tmp_path: Path, capsys) -> None:
+    export_dir = tmp_path / "chatgpt-export"
+    export_dir.mkdir()
+    conv = {
+        "conversation_id": "conv-fts",
+        "title": "Lossless Omega",
+        "create_time": 1700000000.0,  # 2023-11-14
+        "update_time": 1700000100.0,
+        "current_node": "n2",
+        "mapping": {
+            "n0": {"id": "n0", "parent": None, "message": None},
+            "n1": {
+                "id": "n1",
+                "parent": "n0",
+                "message": {
+                    "author": {"role": "user"},
+                    "create_time": 1700000010.0,
+                    "content": {"content_type": "text", "parts": ["Design lossless omega tree"]},
+                },
+            },
+            "n2": {
+                "id": "n2",
+                "parent": "n1",
+                "message": {
+                    "author": {"role": "assistant"},
+                    "create_time": 1700000020.0,
+                    "content": {"content_type": "text", "parts": ["Sketched CST node layout."]},
+                },
+            },
+        },
+    }
+    (export_dir / "conversations.json").write_text(json.dumps([conv]), encoding="utf-8")
+
+    state = tmp_path / "state"
+    assert main(["init", "--state-root", str(state)]) == 0
+    assert main(["scan", "--state-root", str(state), "--chatgpt-root", str(export_dir)]) == 0
+    assert main(["refine", "--state-root", str(state)]) == 0
+    capsys.readouterr()
+
+    # Weekly & monthly roll-ups from daily group
+    assert main(["next-window", "--state-root", str(state), "--stage", "weekly"]) == 0
+    w_week = json.loads(capsys.readouterr().out)
+    assert w_week["resolution"] == "weekly"
+    assert w_week["target_id"] == "2023-W46"
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "weekly",
+                "--target-id",
+                w_week["target_id"],
+                "--start-turn",
+                str(w_week["start_turn"]),
+                "--end-turn",
+                str(w_week["end_turn"]),
+                "--source-hashes",
+                ",".join(w_week["source_hashes"]),
+                "--text",
+                "Week 46 focused on lossless omega CST.",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert main(["next-window", "--state-root", str(state), "--stage", "weekly"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "idle"
+
+    assert main(["next-window", "--state-root", str(state), "--stage", "monthly"]) == 0
+    w_month = json.loads(capsys.readouterr().out)
+    assert w_month["resolution"] == "monthly"
+    assert w_month["target_id"] == "2023-11"
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "monthly",
+                "--target-id",
+                w_month["target_id"],
+                "--start-turn",
+                str(w_month["start_turn"]),
+                "--end-turn",
+                str(w_month["end_turn"]),
+                "--source-hashes",
+                ",".join(w_month["source_hashes"]),
+                "--text",
+                "November 2023 explored lossless omega.",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    # FTS5 reindex + search with filters
+    assert main(["reindex", "--state-root", str(state)]) == 0
+    idx = json.loads(capsys.readouterr().out)
+    assert idx["monthly"] == 1
+    assert idx["weekly"] == 1
+
+    assert (
+        main(
+            [
+                "search",
+                "omega",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "monthly",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    hits = json.loads(capsys.readouterr().out)
+    assert len(hits) == 1
+    assert hits[0]["target_id"] == "2023-11"
+
+    assert (
+        main(
+            [
+                "search",
+                "lossless",
+                "--state-root",
+                str(state),
+                "--source-kind",
+                "chatgpt",
+                "--since",
+                "2023-11-01",
+                "--until",
+                "2023-11-30",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    chat_hits = json.loads(capsys.readouterr().out)
+    assert any(h["target_id"] == "chatgpt:conv-fts" for h in chat_hits)

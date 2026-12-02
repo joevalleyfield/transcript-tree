@@ -23,6 +23,7 @@ from transcript_tree.refinement import (
     next_window,
     record_node,
 )
+from transcript_tree.search import rebuild_search_index, search_nodes
 
 
 def _default_state_root() -> Path:
@@ -73,14 +74,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_next = sub.add_parser("next-window", help="Emit one bounded work window as JSON")
     p_next.add_argument("--state-root", type=Path, default=_default_state_root())
-    p_next.add_argument("--stage", choices=["auto", "turn", "session", "group"], default="auto")
+    p_next.add_argument(
+        "--stage",
+        choices=["auto", "turn", "session", "group", "weekly", "monthly"],
+        default="auto",
+    )
     p_next.add_argument("--context", type=int, default=1)
     p_next.add_argument("--batch-size", type=int, default=8)
     p_next.add_argument("--max-chars", type=int, default=4000)
 
     p_rec = sub.add_parser("record-node", help="Persist a distilled node and advance watermark")
     p_rec.add_argument("--state-root", type=Path, default=_default_state_root())
-    p_rec.add_argument("--resolution", choices=["turn", "session", "group"], required=True)
+    p_rec.add_argument(
+        "--resolution",
+        choices=["turn", "session", "group", "weekly", "monthly"],
+        required=True,
+    )
     p_rec.add_argument("--target-id", required=True)
     p_rec.add_argument("--start-turn", type=int, required=True)
     p_rec.add_argument("--end-turn", type=int, required=True)
@@ -89,9 +98,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_show = sub.add_parser("show", help="Display distilled summary nodes")
     p_show.add_argument("--state-root", type=Path, default=_default_state_root())
-    p_show.add_argument("--resolution", choices=["group", "session", "turn"], default="group")
+    p_show.add_argument(
+        "--resolution",
+        choices=["group", "session", "turn", "weekly", "monthly"],
+        default="group",
+    )
     p_show.add_argument("--target-id", default=None)
     p_show.add_argument("--json", action="store_true")
+
+    p_reindex = sub.add_parser("reindex", help="Rebuild the derived SQLite FTS5 search index")
+    p_reindex.add_argument("--state-root", type=Path, default=_default_state_root())
+
+    p_search = sub.add_parser("search", help="Search distilled nodes via SQLite FTS5")
+    p_search.add_argument("query", help="FTS5 search query")
+    p_search.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_search.add_argument(
+        "--resolution",
+        choices=["turn", "session", "group", "weekly", "monthly"],
+        default=None,
+    )
+    p_search.add_argument("--source-kind", default=None)
+    p_search.add_argument("--since", default=None, help="Filter source_timestamp >= YYYY-MM-DD")
+    p_search.add_argument("--until", default=None, help="Filter source_timestamp <= YYYY-MM-DD")
+    p_search.add_argument("--limit", type=int, default=20)
+    p_search.add_argument("--json", action="store_true")
 
     p_reset = sub.add_parser(
         "reset-watermarks",
@@ -273,6 +303,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "reset-watermarks":
         result = ledger.reset_watermarks(extractive_only=args.extractive_only)
         print(json.dumps(result, indent=2))
+        return 0
+
+    if args.command == "reindex":
+        counts = rebuild_search_index(ledger)
+        print(json.dumps(counts, indent=2))
+        return 0
+
+    if args.command == "search":
+        hits = search_nodes(
+            ledger,
+            args.query,
+            resolution=args.resolution,
+            source_kind=args.source_kind,
+            since=args.since,
+            until=args.until,
+            limit=args.limit,
+        )
+        if args.json:
+            print(json.dumps(hits, indent=2))
+        elif not hits:
+            print("No matching distilled nodes.")
+        else:
+            for hit in hits:
+                ts = hit["source_timestamp"] or "unknown-time"
+                print(f"### [{hit['resolution']}] {hit['target_id']} ({hit['source_kind']} | {ts})")
+                if hit["user_text"]:
+                    print(f"**User:** {hit['user_text'][:200]}")
+                print(hit["text"])
+                print()
         return 0
 
     return 2

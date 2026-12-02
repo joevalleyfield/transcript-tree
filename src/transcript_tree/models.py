@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from typing import Any, Literal
 
-Resolution = Literal["turn", "session", "group"]
+Resolution = Literal["turn", "session", "group", "weekly", "monthly"]
 
 
 def stable_hash(payload: Any) -> str:
