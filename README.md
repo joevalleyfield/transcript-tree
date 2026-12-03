@@ -50,8 +50,8 @@ pulls one bounded window via `next-window`, runs `toas step -n 1`, and
 persists via `record-node`):
 
 ```bash
-./scripts/distill-toas --count 3
-./scripts/distill-toas --stage monthly --count 50
+./scripts/distill-toas              # unbounded: drains until idle (pass --count N to cap)
+./scripts/distill-toas --stage monthly
 transcript-tree show --resolution monthly
 transcript-tree reindex
 transcript-tree search "lossless" --resolution session
