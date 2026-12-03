@@ -14,6 +14,7 @@ from transcript_tree.models import (
     period_key,
     stable_hash,
 )
+from transcript_tree.rules import classify_and_extract_tim_text, load_rules
 
 
 class Summarizer(Protocol):
@@ -125,6 +126,14 @@ class ProgressiveRefiner:
                     created_at=_now_iso(),
                     source_timestamp=turn.created_at or entry.session.updated_at,
                     user_text=turn.user_text,
+                    **dict(
+                        zip(
+                            ("user_text_kind", "tim_text"),
+                            classify_and_extract_tim_text(
+                                turn.user_text, load_rules(self.ledger.state_root)
+                            ),
+                        )
+                    ),
                 )
                 self.ledger.save_node(node)
                 session_turn_nodes.append(node)
@@ -353,6 +362,8 @@ def record_node(
     entries = ledger.entries()
     source_timestamp = ""
     user_text = ""
+    user_text_kind = ""
+    tim_text = ""
 
     if resolution == "turn" and target_id in entries:
         turns = ledger.load_turns(target_id)
@@ -360,6 +371,9 @@ def record_node(
             turn = turns[start_turn]
             source_timestamp = turn.created_at or entries[target_id].session.updated_at
             user_text = turn.user_text
+            user_text_kind, tim_text = classify_and_extract_tim_text(
+                turn.user_text, load_rules(ledger.state_root)
+            )
     elif resolution == "session" and target_id in entries:
         source_timestamp = entries[target_id].session.updated_at
     elif resolution == "group":
@@ -383,6 +397,8 @@ def record_node(
         created_at=_now_iso(),
         source_timestamp=source_timestamp,
         user_text=user_text,
+        user_text_kind=user_text_kind,
+        tim_text=tim_text,
     )
     ledger.save_node(node)
 
@@ -402,6 +418,35 @@ def record_node(
         ledger.set_period_watermark(resolution, target_id, digest)
 
     return node
+
+
+def apply_rules_to_ledger(ledger: InventoryLedger) -> dict[str, Any]:
+    """Retroactively classify existing turn SummaryNodes using noise_rules.json."""
+    rules = load_rules(ledger.state_root)
+    counts: dict[str, int] = {}
+    updated = 0
+    for node in ledger.load_nodes("turn"):
+        kind, tim_text = classify_and_extract_tim_text(node.user_text, rules)
+        counts[kind] = counts.get(kind, 0) + 1
+        if node.user_text_kind != kind or node.tim_text != tim_text:
+            ledger.save_node(
+                SummaryNode(
+                    node_id=node.node_id,
+                    resolution=node.resolution,
+                    target_id=node.target_id,
+                    start_turn=node.start_turn,
+                    end_turn=node.end_turn,
+                    text=node.text,
+                    source_hashes=node.source_hashes,
+                    created_at=node.created_at,
+                    source_timestamp=node.source_timestamp,
+                    user_text=node.user_text,
+                    user_text_kind=kind,
+                    tim_text=tim_text,
+                )
+            )
+            updated += 1
+    return {"updated_nodes": updated, "counts": counts}
 
 
 def _now_iso() -> str:

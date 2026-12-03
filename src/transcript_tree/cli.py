@@ -20,9 +20,11 @@ from transcript_tree.ledger import InventoryLedger
 from transcript_tree.refinement import (
     ExtractiveSummarizer,
     ProgressiveRefiner,
+    apply_rules_to_ledger,
     next_window,
     record_node,
 )
+from transcript_tree.rules import NoiseRule, add_rule, load_rules
 from transcript_tree.search import rebuild_search_index, search_nodes
 
 
@@ -122,6 +124,32 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--until", default=None, help="Filter source_timestamp <= YYYY-MM-DD")
     p_search.add_argument("--limit", type=int, default=20)
     p_search.add_argument("--json", action="store_true")
+
+    p_rules = sub.add_parser("rules", help="Manage declarative noise/tim-text rules")
+    rules_sub = p_rules.add_subparsers(dest="rules_command", required=True)
+
+    p_rlist = rules_sub.add_parser("list", help="List active noise rules")
+    p_rlist.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_rlist.add_argument("--json", action="store_true")
+
+    p_radd = rules_sub.add_parser("add", help="Add or update a noise rule")
+    p_radd.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_radd.add_argument("--id", required=True)
+    p_radd.add_argument(
+        "--kind", choices=["curated_bundle", "mechanical_prose", "tool_result"], required=True
+    )
+    p_radd.add_argument(
+        "--match-type",
+        choices=["prefix", "xml_tag", "substring", "result_section", "bundle_section"],
+        required=True,
+    )
+    p_radd.add_argument("--pattern", required=True)
+    p_radd.add_argument("--notes", default="")
+
+    p_rapply = rules_sub.add_parser(
+        "apply", help="Retroactively reclassify existing turn nodes using active rules"
+    )
+    p_rapply.add_argument("--state-root", type=Path, default=_default_state_root())
 
     p_reset = sub.add_parser(
         "reset-watermarks",
@@ -296,8 +324,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             for node in nodes:
                 ts = f" | {node.source_timestamp}" if node.source_timestamp else ""
                 print(f"## {node.node_id}{ts} (turns {node.start_turn}..{node.end_turn})\n")
-                if node.user_text:
-                    print(f"**User (verbatim):** {node.user_text}\n")
+                shown_user = node.tim_text if node.user_text_kind else node.user_text
+                if shown_user:
+                    print(f"**User (verbatim):** {shown_user}\n")
+                elif node.user_text_kind:
+                    print(f"**[{node.user_text_kind}]**\n")
                 print(node.text)
                 print()
         return 0
@@ -335,5 +366,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(hit["text"])
                 print()
         return 0
+
+    if args.command == "rules":
+        if args.rules_command == "list":
+            rules = load_rules(args.state_root)
+            if args.json:
+                print(json.dumps([r.to_dict() for r in rules], indent=2))
+            else:
+                for r in rules:
+                    print(f"{r.id:24s} [{r.kind:16s}] {r.match_type}: {r.pattern}")
+            return 0
+        if args.rules_command == "add":
+            rule = NoiseRule(
+                id=args.id,
+                kind=args.kind,
+                match_type=args.match_type,
+                pattern=args.pattern,
+                notes=args.notes,
+            )
+            add_rule(args.state_root, rule)
+            print(json.dumps(rule.to_dict(), indent=2))
+            return 0
+        if args.rules_command == "apply":
+            result = apply_rules_to_ledger(ledger)
+            print(json.dumps(result, indent=2))
+            return 0
 
     return 2

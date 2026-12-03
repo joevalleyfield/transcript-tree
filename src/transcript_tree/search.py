@@ -48,6 +48,7 @@ def rebuild_search_index(ledger: InventoryLedger) -> dict[str, int]:
             counts[res] = len(nodes)
             for node in nodes:
                 sk = source_kind_by_target.get(node.target_id, res)
+                searchable_user = node.tim_text if node.user_text_kind else node.user_text
                 rows.append(
                     (
                         node.node_id,
@@ -55,7 +56,7 @@ def rebuild_search_index(ledger: InventoryLedger) -> dict[str, int]:
                         node.target_id,
                         sk,
                         node.source_timestamp,
-                        node.user_text,
+                        searchable_user,
                         node.text,
                     )
                 )

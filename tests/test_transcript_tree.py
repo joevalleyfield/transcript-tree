@@ -723,3 +723,59 @@ def test_fts5_search_and_weekly_monthly_rollups(tmp_path: Path, capsys) -> None:
     )
     chat_hits = json.loads(capsys.readouterr().out)
     assert any(h["target_id"] == "chatgpt:conv-fts" for h in chat_hits)
+
+
+def test_noise_rules_extract_mixed_tim_text_and_apply_retroactively(tmp_path: Path, capsys) -> None:
+    toas_dir = tmp_path / "proj" / ".toas"
+    toas_dir.mkdir(parents=True)
+    (toas_dir / "session-mixed.md").write_text(
+        "## TOAS:USER\n"
+        "### RESULT [alpha.p1.o1 OK read_file]\n"
+        "some noisy file dump\n"
+        "## Tim Note\n"
+        "Actually keep this insight.\n"
+        "## TOAS:USER\n"
+        "##### FILE BUNDLE (1 entries) #####\n"
+        "bundled code here\n",
+        encoding="utf-8",
+    )
+
+    state = tmp_path / "state"
+    assert main(["init", "--state-root", str(state)]) == 0
+    assert main(["scan", "--state-root", str(state), "--toas-root", str(toas_dir)]) == 0
+    assert main(["refine", "--state-root", str(state)]) == 0
+    capsys.readouterr()
+
+    ledger = InventoryLedger(state)
+    nodes = ledger.load_nodes("turn")
+    assert nodes[0].user_text_kind == "mixed"
+    assert "Actually keep this insight." in nodes[0].tim_text
+    assert "noisy file dump" not in nodes[0].tim_text
+    assert nodes[1].user_text_kind == "curated_bundle"
+    assert nodes[1].tim_text == ""
+
+    # Add a custom rule and apply retroactively
+    assert (
+        main(
+            [
+                "rules",
+                "add",
+                "--state-root",
+                str(state),
+                "--id",
+                "custom-drop",
+                "--kind",
+                "mechanical_prose",
+                "--match-type",
+                "substring",
+                "--pattern",
+                "keep this insight",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert main(["rules", "apply", "--state-root", str(state)]) == 0
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["updated_nodes"] == 1
+    assert ledger.load_nodes("turn")[0].user_text_kind == "mechanical_prose"
