@@ -115,6 +115,9 @@ class ProgressiveRefiner:
                     return processed
                 context = session_turn_nodes[-self.window_context :] if self.window_context else []
                 text = self.summarizer.summarize_turn(entry.session, turn, context)
+                kind, clean_user = classify_and_extract_tim_text(
+                    turn.user_text, load_rules(self.ledger.state_root)
+                )
                 node = SummaryNode(
                     node_id=f"turn:{sid}:{turn.turn_index}",
                     resolution="turn",
@@ -125,15 +128,8 @@ class ProgressiveRefiner:
                     source_hashes=(turn.content_hash,),
                     created_at=_now_iso(),
                     source_timestamp=turn.created_at or entry.session.updated_at,
-                    user_text=turn.user_text,
-                    **dict(
-                        zip(
-                            ("user_text_kind", "tim_text"),
-                            classify_and_extract_tim_text(
-                                turn.user_text, load_rules(self.ledger.state_root)
-                            ),
-                        )
-                    ),
+                    user_text=clean_user,
+                    user_text_kind=kind,
                 )
                 self.ledger.save_node(node)
                 session_turn_nodes.append(node)
@@ -363,15 +359,13 @@ def record_node(
     source_timestamp = ""
     user_text = ""
     user_text_kind = ""
-    tim_text = ""
 
     if resolution == "turn" and target_id in entries:
         turns = ledger.load_turns(target_id)
         if 0 <= start_turn < len(turns):
             turn = turns[start_turn]
             source_timestamp = turn.created_at or entries[target_id].session.updated_at
-            user_text = turn.user_text
-            user_text_kind, tim_text = classify_and_extract_tim_text(
+            user_text_kind, user_text = classify_and_extract_tim_text(
                 turn.user_text, load_rules(ledger.state_root)
             )
     elif resolution == "session" and target_id in entries:
@@ -398,7 +392,6 @@ def record_node(
         source_timestamp=source_timestamp,
         user_text=user_text,
         user_text_kind=user_text_kind,
-        tim_text=tim_text,
     )
     ledger.save_node(node)
 
@@ -425,10 +418,19 @@ def apply_rules_to_ledger(ledger: InventoryLedger) -> dict[str, Any]:
     rules = load_rules(ledger.state_root)
     counts: dict[str, int] = {}
     updated = 0
+    turns_cache: dict[str, list[TurnRecord]] = {}
     for node in ledger.load_nodes("turn"):
-        kind, tim_text = classify_and_extract_tim_text(node.user_text, rules)
+        if node.target_id not in turns_cache:
+            turns_cache[node.target_id] = ledger.load_turns(node.target_id)
+        turns = turns_cache[node.target_id]
+        raw_user = (
+            turns[node.start_turn].user_text
+            if 0 <= node.start_turn < len(turns)
+            else node.user_text
+        )
+        kind, clean_user = classify_and_extract_tim_text(raw_user, rules)
         counts[kind] = counts.get(kind, 0) + 1
-        if node.user_text_kind != kind or node.tim_text != tim_text:
+        if node.user_text_kind != kind or node.user_text != clean_user:
             ledger.save_node(
                 SummaryNode(
                     node_id=node.node_id,
@@ -440,9 +442,8 @@ def apply_rules_to_ledger(ledger: InventoryLedger) -> dict[str, Any]:
                     source_hashes=node.source_hashes,
                     created_at=node.created_at,
                     source_timestamp=node.source_timestamp,
-                    user_text=node.user_text,
+                    user_text=clean_user,
                     user_text_kind=kind,
-                    tim_text=tim_text,
                 )
             )
             updated += 1

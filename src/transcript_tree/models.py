@@ -117,7 +117,6 @@ class SummaryNode:
     source_timestamp: str = ""
     user_text: str = ""
     user_text_kind: str = ""
-    tim_text: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -136,7 +135,6 @@ class SummaryNode:
             source_hashes=tuple(data.get("source_hashes", ())),
             created_at=str(data.get("created_at", "")),
             source_timestamp=str(data.get("source_timestamp", "")),
-            user_text=str(data.get("user_text", "")),
+            user_text=str(data.get("tim_text") or data.get("user_text", "")),
             user_text_kind=str(data.get("user_text_kind", "")),
-            tim_text=str(data.get("tim_text", "")),
         )

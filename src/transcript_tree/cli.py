@@ -140,7 +140,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_radd.add_argument(
         "--match-type",
-        choices=["prefix", "xml_tag", "substring", "result_section", "bundle_section"],
+        choices=["prefix", "xml_tag", "substring", "regex", "result_section", "bundle_section"],
         required=True,
     )
     p_radd.add_argument("--pattern", required=True)
@@ -324,9 +324,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             for node in nodes:
                 ts = f" | {node.source_timestamp}" if node.source_timestamp else ""
                 print(f"## {node.node_id}{ts} (turns {node.start_turn}..{node.end_turn})\n")
-                shown_user = node.tim_text if node.user_text_kind else node.user_text
-                if shown_user:
-                    print(f"**User (verbatim):** {shown_user}\n")
+                if node.user_text:
+                    print(f"**User (verbatim):** {node.user_text}\n")
                 elif node.user_text_kind:
                     print(f"**[{node.user_text_kind}]**\n")
                 print(node.text)

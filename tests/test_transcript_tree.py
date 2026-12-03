@@ -749,10 +749,10 @@ def test_noise_rules_extract_mixed_tim_text_and_apply_retroactively(tmp_path: Pa
     ledger = InventoryLedger(state)
     nodes = ledger.load_nodes("turn")
     assert nodes[0].user_text_kind == "mixed"
-    assert "Actually keep this insight." in nodes[0].tim_text
-    assert "noisy file dump" not in nodes[0].tim_text
+    assert "Actually keep this insight." in nodes[0].user_text
+    assert "noisy file dump" not in nodes[0].user_text
     assert nodes[1].user_text_kind == "curated_bundle"
-    assert nodes[1].tim_text == ""
+    assert nodes[1].user_text == ""
 
     # Add a custom rule and apply retroactively
     assert (
@@ -779,3 +779,19 @@ def test_noise_rules_extract_mixed_tim_text_and_apply_retroactively(tmp_path: Pa
     applied = json.loads(capsys.readouterr().out)
     assert applied["updated_nodes"] == 1
     assert ledger.load_nodes("turn")[0].user_text_kind == "mechanical_prose"
+    assert ledger.load_nodes("turn")[0].user_text == ""
+
+
+def test_orchestrator_subagent_brief_is_elided() -> None:
+    from transcript_tree.rules import classify_and_extract_tim_text
+
+    brief = (
+        "You are the engineering subagent for one cycle on mermaid-kinetic. "
+        "Unattended run: do not ask questions. "
+        "SELECTED ISSUE: tasks/open/bugfix/foo.md. "
+        "YOUR JOB: fix it and record the choice for Tim. "
+        "WRITE SCOPE: src/ only. RETURN: outcome."
+    )
+    kind, clean = classify_and_extract_tim_text(brief)
+    assert kind == "mechanical_prose"
+    assert clean == ""

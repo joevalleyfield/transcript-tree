@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 TextKind = Literal["real_prose", "curated_bundle", "mechanical_prose", "tool_result", "mixed"]
-MatchType = Literal["prefix", "xml_tag", "substring", "result_section", "bundle_section"]
+MatchType = Literal["prefix", "xml_tag", "substring", "regex", "result_section", "bundle_section"]
 
 
 @dataclass(frozen=True)
@@ -78,6 +78,34 @@ DEFAULT_RULES: tuple[NoiseRule, ...] = (
         "mechanical_prose",
         "prefix",
         "You are the engineer for one cycle on omega",
+    ),
+    NoiseRule(
+        "subagent-role-opening",
+        "mechanical_prose",
+        "regex",
+        r"^You are (?:the )?(?:[a-z-]+\s+){0,3}(?:sub)?agent\b",
+        notes="Orchestrator role-assignment openings",
+    ),
+    NoiseRule(
+        "subagent-brief-headers",
+        "mechanical_prose",
+        "regex",
+        r"(?:SELECTED ISSUE|YOUR JOB|WRITE SCOPE|RETURN):\s",
+        notes="Structured subagent delegation brief headers",
+    ),
+    NoiseRule(
+        "subagent-provenance-trailers",
+        "mechanical_prose",
+        "regex",
+        r"(?:LLM-Model|LLM-Provider|LLM-Agent):\s+\S+",
+        notes="Automated provenance trailer instructions",
+    ),
+    NoiseRule(
+        "third-person-tim-brief",
+        "mechanical_prose",
+        "regex",
+        r"\b(?:for Tim|needing Tim)\b.*(?:Unattended run|WRITE SCOPE|SELECTED ISSUE|YOUR JOB)",
+        notes="Third-person references to Tim in unattended briefs",
     ),
 )
 
@@ -150,6 +178,8 @@ def classify_and_extract_tim_text(
         if rule.match_type == "prefix" and lowered.startswith(rule.pattern.lower()):
             return rule.kind, ""
         if rule.match_type == "substring" and rule.pattern.lower() in lowered:
+            return rule.kind, ""
+        if rule.match_type == "regex" and re.search(rule.pattern, working, re.DOTALL):
             return rule.kind, ""
 
     if matched_kinds:

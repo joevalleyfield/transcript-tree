@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261203-elide-user-text-and-subagent-brief-rules` — Elided non-Tim `user_text` in place (removing duplicate `tim_text`), updated `rules apply` to re-read cached `TurnRecord`s, and added `regex` rules for orchestrator/subagent briefs.
 - `261203-unbounded-distill-default` — Made `scripts/distill-toas` `--count` unset/unbounded by default (draining until `idle`, while keeping `--count N` to cap).
 - `261202-noise-rules-and-tim-text` — Added declarative `noise_rules.json`, 4-way `user_text_kind` + `tim_text` span extraction, 2nd Codex approval variant, and `transcript-tree rules list|add|apply`.
 - `261202-fts5-search-and-period-rollups` — Added derived SQLite `FTS5` `search` + `reindex` commands and `weekly` (`YYYY-Www`) / `monthly` (`YYYY-MM`) roll-up stages across `next-window`, `record-node`, `show`, and `scripts/distill-toas`.
