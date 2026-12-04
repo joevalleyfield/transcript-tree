@@ -6,7 +6,7 @@
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
-- _No open tasks._
+- `261204-launchd-catchup-template` — Provide standalone `launchd` catch-up template, runner (`scan` + `pending` + unbounded `distill-toas`), and `--dry-run`/`--uninstall` installer (`local.<hostname>.<user>.transcript-tree.catchup`).
 <!-- WORKBOARD:OPEN:END -->
 
 ## 2. Recent Closures
