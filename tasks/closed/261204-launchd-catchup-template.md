@@ -44,16 +44,15 @@ Give `transcript-tree` a standalone, host-portable `launchd` template, runner, a
 - Add tests covering template rendering, label generation, and pending-check gating.
 
 ## Evidence
-- `scripts/install-launchd.sh --dry-run` outputs valid XML passing `plutil -lint`.
-- Automated tests pass without touching `~/Library/LaunchAgents/` or live `launchd`.
+- `scripts/install-launchd.sh --dry-run` rendered `local.darkengram.tim.transcript-tree.catchup` and passed `plutil -lint`.
+- `ruff format --check src tests`, `ruff check src tests`, and `PYTHONPATH=src pytest -q` (run via `Projects/vcs-tree/.venv/bin/` in the offline sandbox) passed (16 passed) without touching `~/Library/LaunchAgents/` or live `launchd`.
 
 ## Decisions
 - `transcript-tree` owns its own `launchd` template rather than deferring to `agent-boundaries`, and runs `distill-toas` unbounded on the host.
+- `scripts/run-catchup.sh` checks `pending_turn_count`, `total_work_sessions - done_sessions`, `pending_group_count`, `pending_weekly_count`, and `pending_monthly_count` from `transcript-tree pending --json` before invoking `scripts/distill-toas`.
 
 ## Open Fronts
 - Live `launchctl bootstrap` installation awaits explicit human approval after implementation.
 
 ## Next Actions
-1. Inspect `scripts/distill-toas` and `tests/` conventions in `Projects/transcript-tree`.
-2. Implement template, runner, installer, and tests.
-3. Verify with `plutil -lint` (`--dry-run`) and test suite, then close task.
+- Run `./scripts/install-launchd.sh` when ready to install and bootstrap `local.darkengram.tim.transcript-tree.catchup` on the host.
