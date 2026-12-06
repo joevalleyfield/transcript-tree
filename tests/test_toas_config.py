@@ -427,6 +427,8 @@ printf '## TOAS:ASSISTANT\\nDistilled summary on fallback.\\n'
 
     assert "Using target 'a' (model-a @ http://127.0.0.1:8080/v1)" in proc.stdout
     assert "Switched target 'a' -> 'b' (model-b @ http://127.0.0.1:8081/v1)" in proc.stdout
+    assert "[next=" in proc.stdout
+    assert "[profile] 1 win(s):" in proc.stdout
     assert "Distilled summary on fallback." in recorded_log.read_text(encoding="utf-8")
     env_lines = toas_env_log.read_text(encoding="utf-8").splitlines()
     assert len(env_lines) == 2

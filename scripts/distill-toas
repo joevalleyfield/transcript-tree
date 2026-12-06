@@ -74,6 +74,14 @@ cleanup_temp_files() {
 }
 trap cleanup_temp_files EXIT
 
+now_s() {
+  if [ -x /usr/bin/perl ]; then
+    /usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f\n", time'
+  else
+    date +%s
+  fi
+}
+
 select_toas_target() {
   local probe_args=(--config "$toas_config_file_abs" --write-effective-config "$effective_toas_config" --json)
   if [ -n "$targets" ]; then
@@ -211,6 +219,10 @@ start_ts=$(date +%s)
 last_scan_ts=$start_ts
 done_count=0
 i=0
+sum_next="0.0"
+sum_prep="0.0"
+sum_toas="0.0"
+sum_rec="0.0"
 
 while [ -z "$count" ] || [ "$done_count" -lt "$count" ]; do
   i=$((i + 1))
@@ -228,8 +240,10 @@ while [ -z "$count" ] || [ "$done_count" -lt "$count" ]; do
     fi
   fi
 
+  t0=$(now_s)
   win=$(transcript-tree next-window --state-root "$state_root" --stage "$stage")
   status=$(printf '%s' "$win" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+  t1=$(now_s)
   if [ "$status" = "idle" ]; then
     echo "[$done_count/$target] Queue idle."
     break
@@ -262,6 +276,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
         + "\n"
     )
 ' "$win" "$sess" "$system_seed"
+  t2=$(now_s)
 
   summary=""
   for attempt in 1 2; do
@@ -299,6 +314,7 @@ print("[fallback]", w["resolution"], w["target_id"], str(w["start_turn"]) + ".."
 ')
     echo "[$done_count/$target] Empty summary from toas; recorded fallback." >&2
   fi
+  t3=$(now_s)
 
   python3 -c '
 import json, subprocess, sys
@@ -314,15 +330,53 @@ subprocess.run([
     "--text", sys.argv[2],
 ], check=True)
 ' "$win" "$summary" "$state_root"
+  t4=$(now_s)
 
   rm -f "$sess"
   done_count=$((done_count + 1))
   iter_end=$(date +%s)
-  iter_sec=$((iter_end - iter_start))
   elapsed=$((iter_end - start_ts))
-  rate=$(python3 -c 'import sys; print(f"{float(sys.argv[1])/max(1,int(sys.argv[2])):.1f}")' "$elapsed" "$done_count")
   rem_target=$((target > done_count ? target - done_count : 0))
-  eta_sec=$(python3 -c 'import sys; print(float(sys.argv[1])*int(sys.argv[2]))' "$rate" "$rem_target")
-  eta_str=$(format_eta "$eta_sec")
-  echo "[$done_count/$target] Recorded (${iter_sec}s, avg ${rate}s/win, ETA ~${eta_str})."
+  eval "$(python3 -c '
+import shlex, sys
+t0, t1, t2, t3, t4 = (float(x) for x in sys.argv[1:6])
+sn, sp, st, sr = (float(x) for x in sys.argv[6:10])
+elapsed, done_cnt, rem = float(sys.argv[10]), int(sys.argv[11]), int(sys.argv[12])
+dn = max(0.0, t1 - t0)
+dp = max(0.0, t2 - t1)
+dt = max(0.0, t3 - t2)
+dr = max(0.0, t4 - t3)
+tot = max(0.0, t4 - t0)
+rate = elapsed / max(1, done_cnt)
+eta = rate * rem
+if eta < 60:
+    eta_str = f"{int(round(eta))}s"
+elif eta < 3600:
+    m, s = divmod(int(round(eta)), 60)
+    eta_str = f"{m}m {s}s"
+else:
+    h, r = divmod(int(round(eta)), 3600)
+    eta_str = f"{h}h {r // 60}m"
+print(f"sum_next={sn + dn:.3f}")
+print(f"sum_prep={sp + dp:.3f}")
+print(f"sum_toas={st + dt:.3f}")
+print(f"sum_rec={sr + dr:.3f}")
+print("prof_line=" + shlex.quote(f"{tot:.2f}s [next={dn:.2f}s prep={dp:.2f}s toas={dt:.2f}s rec={dr:.2f}s], avg {rate:.1f}s/win, ETA ~{eta_str}"))
+' "$t0" "$t1" "$t2" "$t3" "$t4" "$sum_next" "$sum_prep" "$sum_toas" "$sum_rec" "$elapsed" "$done_count" "$rem_target")"
+  echo "[$done_count/$target] Recorded ($prof_line)."
 done
+
+if [ "$done_count" -gt 0 ]; then
+  python3 -c '
+import sys
+n = int(sys.argv[1])
+sn, sp, st, sr = (float(x) for x in sys.argv[2:6])
+tot = max(1e-9, sn + sp + st + sr)
+print(
+    f"[profile] {n} win(s): avg next={sn/n:.2f}s ({100*sn/tot:.0f}%) "
+    f"prep={sp/n:.2f}s ({100*sp/tot:.0f}%) "
+    f"toas={st/n:.2f}s ({100*st/tot:.0f}%) "
+    f"rec={sr/n:.2f}s ({100*sr/tot:.0f}%)"
+)
+' "$done_count" "$sum_next" "$sum_prep" "$sum_toas" "$sum_rec"
+fi
