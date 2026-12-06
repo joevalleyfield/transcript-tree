@@ -956,7 +956,13 @@ def test_parse_toas_markdown_folds_tool_results_and_extracts_assistant(tmp_path:
         '<think>Inspecting first.</think>\n<tool_call>\n{"name": "read_file", "arguments": {}}\n</tool_call>\n'
         "## TOAS:USER\n"
         "### RESULT [alpha.p1.o1 OK read_file]\n"
+        "[OK] shell: exit=0\n"
+        "stdout:\n"
+        '````markdown toas-output kind=file source="cat AGENTS.md" potency=inert\n'
+        "# Repository Guidelines\n"
+        "## Section Inside Fence\n"
         "file contents\n"
+        "````\n"
         "## TOAS:USER\n"
         '<toas-output kind="shell" exit="0">\nok\n</toas-output>\n'
         "## TOAS:ASSISTANT\n"

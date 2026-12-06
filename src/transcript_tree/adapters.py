@@ -22,6 +22,10 @@ _TOAS_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL
 _TOAS_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _TOAS_RESULT_TOOL_RE = re.compile(r"^#{2,3}\s+RESULT\s+\[[^\]]*?\s([^\s\]]+)\]$", re.MULTILINE)
 _TOAS_OUTPUT_PREFIX_RE = re.compile(r"^(?:<toas-output\b|toas-output\b)", re.IGNORECASE)
+_TOAS_FENCED_OUTPUT_RE = re.compile(
+    r"(?P<fence>`{3,4})[^\n]*toas-output[^\n]*\n.*?\n(?P=fence)[ \t]*$",
+    re.DOTALL | re.MULTILINE,
+)
 _DISTILLATION_MARKERS = (
     "[transcript-tree:distillation]",
     "transcript-distiller",
@@ -153,7 +157,8 @@ def _is_toas_tool_result_block(body: str) -> bool:
     stripped = body.lstrip()
     if _TOAS_OUTPUT_PREFIX_RE.match(stripped):
         return True
-    kind, _ = classify_and_extract_tim_text(body)
+    without_fenced_output = _TOAS_FENCED_OUTPUT_RE.sub("", body)
+    kind, _ = classify_and_extract_tim_text(without_fenced_output)
     return kind == "tool_result"
 
 
