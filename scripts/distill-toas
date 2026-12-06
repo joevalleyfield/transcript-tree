@@ -276,7 +276,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
   if [ -z "$summary" ]; then
     summary=$(printf '%s' "$win" | python3 -c '
 import json, sys
-w = json.loads(sys.argv[1])
+w = json.load(sys.stdin)
 p = w.get("payload", {})
 head = (p.get("user_text") if isinstance(p, dict) else str(p)) or ""
 head = head[:160].replace("\n", " ")
