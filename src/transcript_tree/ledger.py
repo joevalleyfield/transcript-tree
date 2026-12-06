@@ -205,6 +205,12 @@ class InventoryLedger:
         path = target_dir / f"{stable_hash(node.node_id)}.json"
         path.write_text(json.dumps(node.to_dict(), indent=2) + "\n", encoding="utf-8")
 
+    def load_node(self, resolution: str, node_id: str) -> SummaryNode | None:
+        path = self.nodes_dir / resolution / f"{stable_hash(node_id)}.json"
+        if not path.exists():
+            return None
+        return SummaryNode.from_dict(json.loads(path.read_text("utf-8")))
+
     def load_nodes(self, resolution: str) -> list[SummaryNode]:
         target_dir = self.nodes_dir / resolution
         if not target_dir.exists():

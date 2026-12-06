@@ -243,17 +243,17 @@ def next_windows(
     entries = ledger.entries()
 
     if stage in ("auto", "turn") and pending["pending_turns"]:
-        nodes_by_sid: dict[str, list[SummaryNode]] = {}
-        if context_size:
-            for node in ledger.load_nodes("turn"):
-                nodes_by_sid.setdefault(node.target_id, []).append(node)
         windows: list[dict[str, Any]] = []
         for item in pending["pending_turns"]:
             sid = item["session_id"]
             turns = ledger.load_turns(sid)
-            turn_nodes = nodes_by_sid.get(sid, [])
-            ctx = [n.text for n in turn_nodes[-context_size:]] if context_size else []
             turn_idx = item["from_turn"]
+            ctx: list[str] = []
+            if context_size and turn_idx > 0:
+                for prev_idx in range(max(0, turn_idx - context_size), turn_idx):
+                    prev_node = ledger.load_node("turn", f"turn:{sid}:{prev_idx}")
+                    if prev_node is not None:
+                        ctx.append(prev_node.text)
             turn = turns[turn_idx]
             windows.append(
                 {

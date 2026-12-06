@@ -19,7 +19,7 @@ from transcript_tree.adapters import (
 )
 from transcript_tree.cli import main
 from transcript_tree.ledger import InventoryLedger
-from transcript_tree.refinement import ExtractiveSummarizer, ProgressiveRefiner
+from transcript_tree.refinement import ExtractiveSummarizer, ProgressiveRefiner, next_window
 
 
 def _write_antigravity_transcript(
@@ -972,3 +972,53 @@ def test_parse_toas_markdown_folds_tool_results_and_extracts_assistant(tmp_path:
     assert turns[0].tool_names == ("read_file",)
     assert turns[1].user_text == "Great, commit it."
     assert turns[1].assistant_text == "Committed."
+
+
+def test_next_window_uses_o1_turn_context_lookup_without_scanning_all_turn_nodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = tmp_path / "docs"
+    toas_dir = docs / "proj" / ".toas"
+    toas_dir.mkdir(parents=True)
+    (toas_dir / "session-01.md").write_text(
+        "## TOAS:USER\nTurn 0\n## TOAS:ASSISTANT\nAns 0\n"
+        "## TOAS:USER\nTurn 1\n## TOAS:ASSISTANT\nAns 1\n",
+        encoding="utf-8",
+    )
+    state = tmp_path / "state"
+    assert main(["init", "--state-root", str(state)]) == 0
+    assert main(["scan", "--state-root", str(state), "--toas-root", str(docs)]) == 0
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "turn",
+                "--target-id",
+                "toas:proj:session-01",
+                "--start-turn",
+                "0",
+                "--end-turn",
+                "0",
+                "--text",
+                "Summary of turn 0.",
+            ]
+        )
+        == 0
+    )
+
+    ledger = InventoryLedger(state)
+    orig_load_nodes = ledger.load_nodes
+
+    def _forbid_turn_scan(resolution: str):
+        if resolution == "turn":
+            raise AssertionError("next_window should not scan all turn nodes")
+        return orig_load_nodes(resolution)
+
+    monkeypatch.setattr(ledger, "load_nodes", _forbid_turn_scan)
+    win = next_window(ledger, stage="turn", context_size=1)
+    assert win["status"] == "ok"
+    assert win["start_turn"] == 1
+    assert win["context"] == ["Summary of turn 0."]
