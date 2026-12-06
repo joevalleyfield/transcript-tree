@@ -253,26 +253,26 @@ def next_windows(
             turns = ledger.load_turns(sid)
             turn_nodes = nodes_by_sid.get(sid, [])
             ctx = [n.text for n in turn_nodes[-context_size:]] if context_size else []
-            for turn_idx in range(item["from_turn"], item["to_turn"] + 1):
-                turn = turns[turn_idx]
-                windows.append(
-                    {
-                        "status": "ok",
-                        "resolution": "turn",
-                        "target_id": sid,
-                        "start_turn": turn_idx,
-                        "end_turn": turn_idx,
-                        "source_hashes": [turn.content_hash],
-                        "context": ctx,
-                        "payload": {
-                            "user_text": turn.user_text[:max_chars],
-                            "assistant_text": turn.assistant_text[:max_chars],
-                            "tool_names": list(turn.tool_names),
-                        },
-                    }
-                )
-                if len(windows) >= limit:
-                    return windows
+            turn_idx = item["from_turn"]
+            turn = turns[turn_idx]
+            windows.append(
+                {
+                    "status": "ok",
+                    "resolution": "turn",
+                    "target_id": sid,
+                    "start_turn": turn_idx,
+                    "end_turn": turn_idx,
+                    "source_hashes": [turn.content_hash],
+                    "context": ctx,
+                    "payload": {
+                        "user_text": turn.user_text[:max_chars],
+                        "assistant_text": turn.assistant_text[:max_chars],
+                        "tool_names": list(turn.tool_names),
+                    },
+                }
+            )
+            if len(windows) >= limit:
+                return windows
         return windows
 
     single = _next_non_turn_window(

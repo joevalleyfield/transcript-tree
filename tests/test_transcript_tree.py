@@ -934,9 +934,41 @@ def test_next_window_limit_returns_batch_of_pending_turns(
     assert main(["next-window", "--state-root", str(state), "--limit", "5"]) == 0
     batch = json.loads(capsys.readouterr().out)
     assert batch["status"] == "ok"
-    assert len(batch["windows"]) == 3
     assert [(w["target_id"], w["start_turn"]) for w in batch["windows"]] == [
         ("toas:proj:session-a", 0),
-        ("toas:proj:session-a", 1),
         ("toas:proj:session-b", 0),
     ]
+
+
+def test_parse_toas_markdown_folds_tool_results_and_extracts_assistant(tmp_path: Path) -> None:
+    from transcript_tree.adapters import parse_toas_markdown
+
+    sess = tmp_path / "session-01.md"
+    sess.write_text(
+        "## TOAS:SYSTEM\n"
+        "System prompt\n"
+        "## TOAS:USER\n"
+        "Check the failing test.\n"
+        "## TOAS:ASSISTANT\n"
+        '<think>Inspecting first.</think>\n<tool_call>\n{"name": "read_file", "arguments": {}}\n</tool_call>\n'
+        "## TOAS:USER\n"
+        "### RESULT [alpha.p1.o1 OK read_file]\n"
+        "file contents\n"
+        "## TOAS:USER\n"
+        '<toas-output kind="shell" exit="0">\nok\n</toas-output>\n'
+        "## TOAS:ASSISTANT\n"
+        "I checked the file and the test is fixed.\n"
+        "## TOAS:USER\n"
+        "Great, commit it.\n"
+        "## TOAS:ASSISTANT\n"
+        "Committed.\n",
+        encoding="utf-8",
+    )
+
+    turns = parse_toas_markdown(sess)
+    assert len(turns) == 2
+    assert turns[0].user_text == "Check the failing test."
+    assert turns[0].assistant_text == "I checked the file and the test is fixed."
+    assert turns[0].tool_names == ("read_file",)
+    assert turns[1].user_text == "Great, commit it."
+    assert turns[1].assistant_text == "Committed."

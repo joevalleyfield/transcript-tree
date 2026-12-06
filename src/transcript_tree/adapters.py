@@ -12,8 +12,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from transcript_tree.models import SessionRecord, TurnRecord, stable_hash
+from transcript_tree.rules import classify_and_extract_tim_text
 
-_TOAS_USER_RE = re.compile(r"^##\s+(?:TOAS:USER|User)\b.*$", re.MULTILINE)
+_TOAS_BLOCK_RE = re.compile(
+    r"^##\s+(?:TOAS:(SYSTEM|USER|ASSISTANT)|(User|Assistant))\b.*$",
+    re.MULTILINE,
+)
+_TOAS_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+_TOAS_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+_TOAS_RESULT_TOOL_RE = re.compile(r"^#{2,3}\s+RESULT\s+\[[^\]]*?\s([^\s\]]+)\]$", re.MULTILINE)
+_TOAS_OUTPUT_PREFIX_RE = re.compile(r"^(?:<toas-output\b|toas-output\b)", re.IGNORECASE)
 _DISTILLATION_MARKERS = (
     "[transcript-tree:distillation]",
     "transcript-distiller",
@@ -118,10 +126,41 @@ def discover_antigravity_sessions(
     return sessions, turns_by_session
 
 
+def _extract_toas_tool_names(raw: str) -> list[str]:
+    names: list[str] = []
+    for match in _TOAS_TOOL_CALL_RE.finditer(raw):
+        block = match.group(1).strip()
+        try:
+            parsed = json.loads(block)
+            if isinstance(parsed, dict) and parsed.get("name"):
+                names.append(str(parsed["name"]))
+                continue
+        except json.JSONDecodeError:
+            pass
+        name_match = re.search(r'"name"\s*:\s*"([^"]+)"', block)
+        if name_match:
+            names.append(name_match.group(1))
+    return names
+
+
+def _clean_toas_assistant_text(raw: str) -> str:
+    cleaned = _TOAS_TOOL_CALL_RE.sub("", raw)
+    cleaned = _TOAS_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _is_toas_tool_result_block(body: str) -> bool:
+    stripped = body.lstrip()
+    if _TOAS_OUTPUT_PREFIX_RE.match(stripped):
+        return True
+    kind, _ = classify_and_extract_tim_text(body)
+    return kind == "tool_result"
+
+
 def parse_toas_markdown(path: Path) -> list[TurnRecord]:
-    """Parse a TOAS session markdown file into TurnRecords."""
+    """Parse a TOAS session markdown file into logical TurnRecords."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    matches = list(_TOAS_USER_RE.finditer(text))
+    matches = list(_TOAS_BLOCK_RE.finditer(text))
     updated_at = _mtime_iso(path)
     if not matches:
         stripped = text.strip()
@@ -129,12 +168,54 @@ def parse_toas_markdown(path: Path) -> list[TurnRecord]:
             return []
         return [TurnRecord(turn_index=0, created_at=updated_at, user_text=stripped[:500])]
 
-    turns: list[TurnRecord] = []
+    blocks: list[tuple[str, str]] = []
     for idx, match in enumerate(matches):
+        role = (match.group(1) or match.group(2) or "").upper()
         start = match.end()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-        body = text[start:end].strip()
-        turns.append(TurnRecord(turn_index=idx, created_at=updated_at, user_text=body[:500]))
+        blocks.append((role, text[start:end].strip()))
+
+    if not any(role == "USER" for role, _ in blocks):
+        stripped = text.strip()
+        return [TurnRecord(turn_index=0, created_at=updated_at, user_text=stripped[:500])]
+
+    turns: list[TurnRecord] = []
+    current_user: str | None = None
+    assistant_parts: list[str] = []
+    tools: list[str] = []
+
+    def flush() -> None:
+        if current_user is None:
+            return
+        turns.append(
+            TurnRecord(
+                turn_index=len(turns),
+                created_at=updated_at,
+                user_text=current_user,
+                assistant_text="\n".join(p for p in assistant_parts if p).strip(),
+                tool_names=tuple(dict.fromkeys(tools)),
+            )
+        )
+
+    for role, body in blocks:
+        if role == "SYSTEM":
+            continue
+        if role == "USER":
+            if current_user is not None and _is_toas_tool_result_block(body):
+                for m in _TOAS_RESULT_TOOL_RE.finditer(body):
+                    tools.append(m.group(1))
+                continue
+            flush()
+            current_user = body
+            assistant_parts = []
+            tools = []
+        elif role == "ASSISTANT" and current_user is not None:
+            tools.extend(_extract_toas_tool_names(body))
+            prose = _clean_toas_assistant_text(body)
+            if prose:
+                assistant_parts.append(prose)
+
+    flush()
     return turns
 
 

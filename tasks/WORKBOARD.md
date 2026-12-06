@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261206-toas-logical-turns-and-context` — Folded `tool_result` `## TOAS:USER` blocks and `## TOAS:ASSISTANT` replies into logical turns in `parse_toas_markdown`, and kept `next_windows` to 1 turn per session per batch so running `context` stays fresh.
 - `261206-batch-next-window` — Added `--limit N` to `transcript-tree next-window` and batched window fetching (`--limit 20`) in `scripts/distill-toas` to amortize `0.85s` per-call inventory/node scan overhead.
 - `261206-fallback-only-reset-and-opt-in` — Added `--fallback-only` to `transcript-tree reset-watermarks` and made `[fallback]` recording in `scripts/distill-toas` opt-in via `--allow-fallback`.
 - `261206-default-toas-config-path` — Auto-discovered `${XDG_CONFIG_HOME:-$HOME/.config}/transcript-tree/toas.toml` in `scripts/run-catchup.sh` and `scripts/distill-toas` when present so `launchd` jobs pick it up without plist recreation.
