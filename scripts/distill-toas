@@ -240,19 +240,56 @@ while [ -z "$count" ] || [ "$done_count" -lt "$count" ]; do
     fi
   fi
 
+  batch_limit="${TRANSCRIPT_TREE_WINDOW_BATCH:-20}"
+  if [ -n "$count" ]; then
+    rem_cap=$((count - done_count))
+    if [ "$rem_cap" -le 0 ]; then
+      break
+    fi
+    if [ "$rem_cap" -lt "$batch_limit" ]; then
+      batch_limit="$rem_cap"
+    fi
+  fi
+
   t0=$(now_s)
-  win=$(transcript-tree next-window --state-root "$state_root" --stage "$stage")
-  status=$(printf '%s' "$win" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+  if [ "$batch_limit" -gt 1 ]; then
+    batch_json=$(transcript-tree next-window --state-root "$state_root" --stage "$stage" --limit "$batch_limit")
+  else
+    batch_json=$(transcript-tree next-window --state-root "$state_root" --stage "$stage")
+  fi
+  win_lines=$(printf '%s' "$batch_json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if "windows" in d:
+    wins = d["windows"]
+elif d.get("status") == "idle":
+    wins = []
+else:
+    wins = [d]
+for w in wins:
+    print(json.dumps(w))
+')
   t1=$(now_s)
-  if [ "$status" = "idle" ]; then
+  if [ -z "$win_lines" ]; then
     echo "[$done_count/$target] Queue idle."
     break
   fi
 
-  iter_start=$(date +%s)
-  sess="/tmp/toas-distill-$$-$i.md"
+  while IFS= read -r win; do
+    [ -z "$win" ] && continue
+    if [ -n "$count" ] && [ "$done_count" -ge "$count" ]; then
+      break
+    fi
+    now_ts=$(date +%s)
+    if [ "$scan_interval" -gt 0 ] && [ $((now_ts - last_scan_ts)) -ge "$scan_interval" ]; then
+      break
+    fi
 
-  python3 -c '
+    i=$((i + 1))
+    iter_start=$(date +%s)
+    sess="/tmp/toas-distill-$$-$i.md"
+
+    python3 -c '
 import json, sys
 w = json.loads(sys.argv[1])
 sys_seed = sys.argv[3]
@@ -276,35 +313,35 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
         + "\n"
     )
 ' "$win" "$sess" "$system_seed"
-  t2=$(now_s)
+    t2=$(now_s)
 
-  summary=""
-  for attempt in 1 2; do
-    step_rc=0
-    out=$(run_toas_step "$sess") || step_rc=$?
-    summary=$(printf '%s\n' "$out" | awk 'found{print} /^## TOAS:ASSISTANT/{found=1}' | sed '/^$/d')
-    if [ "$step_rc" -eq 0 ] && [ -n "$summary" ]; then
-      break
-    fi
-    if [ -n "$toas_config_file_abs" ] && [ "$step_rc" -ne 0 ]; then
-      prev_target_id="$active_target_id"
-      if ! select_toas_target; then
-        echo "[toas] Active target '${prev_target_id}' failed and no configured targets are reachable; exiting cleanly."
-        rm -f "$sess"
-        exit 0
+    summary=""
+    for attempt in 1 2; do
+      step_rc=0
+      out=$(run_toas_step "$sess") || step_rc=$?
+      summary=$(printf '%s\n' "$out" | awk 'found{print} /^## TOAS:ASSISTANT/{found=1}' | sed '/^$/d')
+      if [ "$step_rc" -eq 0 ] && [ -n "$summary" ]; then
+        break
       fi
-      if [ "$active_target_id" != "$prev_target_id" ]; then
-        echo "[toas] Switched target '${prev_target_id}' -> '${active_target_id}' (${active_model} @ ${active_base_url})."
+      if [ -n "$toas_config_file_abs" ] && [ "$step_rc" -ne 0 ]; then
+        prev_target_id="$active_target_id"
+        if ! select_toas_target; then
+          echo "[toas] Active target '${prev_target_id}' failed and no configured targets are reachable; exiting cleanly."
+          rm -f "$sess"
+          exit 0
+        fi
+        if [ "$active_target_id" != "$prev_target_id" ]; then
+          echo "[toas] Switched target '${prev_target_id}' -> '${active_target_id}' (${active_model} @ ${active_base_url})."
+        fi
       fi
-    fi
-  done
+    done
 
-  if [ -z "$summary" ]; then
-    if [ "$allow_fallback" != "1" ]; then
-      echo "[$done_count/$target] Empty summary from toas; aborting without recording fallback (pass --allow-fallback to opt in)." >&2
-      exit 1
-    fi
-    summary=$(printf '%s' "$win" | python3 -c '
+    if [ -z "$summary" ]; then
+      if [ "$allow_fallback" != "1" ]; then
+        echo "[$done_count/$target] Empty summary from toas; aborting without recording fallback (pass --allow-fallback to opt in)." >&2
+        exit 1
+      fi
+      summary=$(printf '%s' "$win" | python3 -c '
 import json, sys
 w = json.load(sys.stdin)
 p = w.get("payload", {})
@@ -312,11 +349,11 @@ head = (p.get("user_text") if isinstance(p, dict) else str(p)) or ""
 head = head[:160].replace("\n", " ")
 print("[fallback]", w["resolution"], w["target_id"], str(w["start_turn"]) + ".." + str(w["end_turn"]) + ":", head)
 ')
-    echo "[$done_count/$target] Empty summary from toas; recorded fallback." >&2
-  fi
-  t3=$(now_s)
+      echo "[$done_count/$target] Empty summary from toas; recorded fallback." >&2
+    fi
+    t3=$(now_s)
 
-  python3 -c '
+    python3 -c '
 import json, subprocess, sys
 w = json.loads(sys.argv[1])
 subprocess.run([
@@ -330,14 +367,14 @@ subprocess.run([
     "--text", sys.argv[2],
 ], check=True)
 ' "$win" "$summary" "$state_root"
-  t4=$(now_s)
+    t4=$(now_s)
 
-  rm -f "$sess"
-  done_count=$((done_count + 1))
-  iter_end=$(date +%s)
-  elapsed=$((iter_end - start_ts))
-  rem_target=$((target > done_count ? target - done_count : 0))
-  eval "$(python3 -c '
+    rm -f "$sess"
+    done_count=$((done_count + 1))
+    iter_end=$(date +%s)
+    elapsed=$((iter_end - start_ts))
+    rem_target=$((target > done_count ? target - done_count : 0))
+    eval "$(python3 -c '
 import shlex, sys
 t0, t1, t2, t3, t4 = (float(x) for x in sys.argv[1:6])
 sn, sp, st, sr = (float(x) for x in sys.argv[6:10])
@@ -363,7 +400,10 @@ print(f"sum_toas={st + dt:.3f}")
 print(f"sum_rec={sr + dr:.3f}")
 print("prof_line=" + shlex.quote(f"{tot:.2f}s [next={dn:.2f}s prep={dp:.2f}s toas={dt:.2f}s rec={dr:.2f}s], avg {rate:.1f}s/win, ETA ~{eta_str}"))
 ' "$t0" "$t1" "$t2" "$t3" "$t4" "$sum_next" "$sum_prep" "$sum_toas" "$sum_rec" "$elapsed" "$done_count" "$rem_target")"
-  echo "[$done_count/$target] Recorded ($prof_line)."
+    echo "[$done_count/$target] Recorded ($prof_line)."
+    t0=$(now_s)
+    t1="$t0"
+  done <<< "$win_lines"
 done
 
 if [ "$done_count" -gt 0 ]; then

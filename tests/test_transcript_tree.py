@@ -909,3 +909,34 @@ def test_reset_watermarks_fallback_only_preserves_llm_summaries(
     assert [n.target_id for n in session_nodes] == ["toas:proj:session-a"]
     pending = ledger.pending_work()
     assert [p["session_id"] for p in pending["pending_turns"]] == ["toas:proj:session-b"]
+
+
+def test_next_window_limit_returns_batch_of_pending_turns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = tmp_path / "docs"
+    toas_dir = docs / "proj" / ".toas"
+    toas_dir.mkdir(parents=True)
+    (toas_dir / "session-a.md").write_text(
+        "## TOAS:USER\nTurn 0\n## TOAS:ASSISTANT\nAns 0\n"
+        "## TOAS:USER\nTurn 1\n## TOAS:ASSISTANT\nAns 1\n",
+        encoding="utf-8",
+    )
+    (toas_dir / "session-b.md").write_text(
+        "## TOAS:USER\nTurn B0\n## TOAS:ASSISTANT\nAns B0\n",
+        encoding="utf-8",
+    )
+    state = tmp_path / "state"
+    assert main(["init", "--state-root", str(state)]) == 0
+    assert main(["scan", "--state-root", str(state), "--toas-root", str(docs)]) == 0
+    capsys.readouterr()
+
+    assert main(["next-window", "--state-root", str(state), "--limit", "5"]) == 0
+    batch = json.loads(capsys.readouterr().out)
+    assert batch["status"] == "ok"
+    assert len(batch["windows"]) == 3
+    assert [(w["target_id"], w["start_turn"]) for w in batch["windows"]] == [
+        ("toas:proj:session-a", 0),
+        ("toas:proj:session-a", 1),
+        ("toas:proj:session-b", 0),
+    ]

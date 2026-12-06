@@ -227,6 +227,65 @@ class ProgressiveRefiner:
         return processed
 
 
+def next_windows(
+    ledger: InventoryLedger,
+    *,
+    stage: str = "auto",
+    context_size: int = 1,
+    batch_size: int = 8,
+    max_chars: int = 4000,
+    limit: int = 1,
+) -> list[dict[str, Any]]:
+    """Return up to `limit` context-bounded work windows."""
+    if limit <= 0:
+        return []
+    pending = ledger.pending_work()
+    entries = ledger.entries()
+
+    if stage in ("auto", "turn") and pending["pending_turns"]:
+        nodes_by_sid: dict[str, list[SummaryNode]] = {}
+        if context_size:
+            for node in ledger.load_nodes("turn"):
+                nodes_by_sid.setdefault(node.target_id, []).append(node)
+        windows: list[dict[str, Any]] = []
+        for item in pending["pending_turns"]:
+            sid = item["session_id"]
+            turns = ledger.load_turns(sid)
+            turn_nodes = nodes_by_sid.get(sid, [])
+            ctx = [n.text for n in turn_nodes[-context_size:]] if context_size else []
+            for turn_idx in range(item["from_turn"], item["to_turn"] + 1):
+                turn = turns[turn_idx]
+                windows.append(
+                    {
+                        "status": "ok",
+                        "resolution": "turn",
+                        "target_id": sid,
+                        "start_turn": turn_idx,
+                        "end_turn": turn_idx,
+                        "source_hashes": [turn.content_hash],
+                        "context": ctx,
+                        "payload": {
+                            "user_text": turn.user_text[:max_chars],
+                            "assistant_text": turn.assistant_text[:max_chars],
+                            "tool_names": list(turn.tool_names),
+                        },
+                    }
+                )
+                if len(windows) >= limit:
+                    return windows
+        return windows
+
+    single = _next_non_turn_window(
+        ledger,
+        pending=pending,
+        entries=entries,
+        stage=stage,
+        batch_size=batch_size,
+        max_chars=max_chars,
+    )
+    return [single] if single["status"] != "idle" else []
+
+
 def next_window(
     ledger: InventoryLedger,
     *,
@@ -236,31 +295,26 @@ def next_window(
     max_chars: int = 4000,
 ) -> dict[str, Any]:
     """Return one context-bounded work window for a skill-driven summarizer."""
-    pending = ledger.pending_work()
-    entries = ledger.entries()
+    windows = next_windows(
+        ledger,
+        stage=stage,
+        context_size=context_size,
+        batch_size=batch_size,
+        max_chars=max_chars,
+        limit=1,
+    )
+    return windows[0] if windows else {"status": "idle"}
 
-    if stage in ("auto", "turn") and pending["pending_turns"]:
-        item = pending["pending_turns"][0]
-        sid = item["session_id"]
-        turn_idx = item["from_turn"]
-        turns = ledger.load_turns(sid)
-        turn = turns[turn_idx]
-        turn_nodes = [n for n in ledger.load_nodes("turn") if n.target_id == sid]
-        ctx = [n.text for n in turn_nodes[-context_size:]] if context_size else []
-        return {
-            "status": "ok",
-            "resolution": "turn",
-            "target_id": sid,
-            "start_turn": turn_idx,
-            "end_turn": turn_idx,
-            "source_hashes": [turn.content_hash],
-            "context": ctx,
-            "payload": {
-                "user_text": turn.user_text[:max_chars],
-                "assistant_text": turn.assistant_text[:max_chars],
-                "tool_names": list(turn.tool_names),
-            },
-        }
+
+def _next_non_turn_window(
+    ledger: InventoryLedger,
+    *,
+    pending: dict[str, Any],
+    entries: dict[str, Any],
+    stage: str,
+    batch_size: int,
+    max_chars: int,
+) -> dict[str, Any]:
 
     if stage in ("auto", "session") and pending["pending_sessions"]:
         sid = pending["pending_sessions"][0]

@@ -527,3 +527,94 @@ exit 0
     )
     assert "recorded fallback." in with_fb.stderr
     assert "[fallback] turn sess-1 0..0: hello world" in recorded_log.read_text(encoding="utf-8")
+
+
+def test_distill_toas_consumes_batched_next_window_output(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    recorded_log = tmp_path / "recorded.log"
+    next_calls = tmp_path / "next_calls.log"
+
+    pending_json = json.dumps(
+        {
+            "summary": {
+                "pending_turn_count": 2,
+                "total_work_sessions": 1,
+                "done_sessions": 1,
+                "pending_group_count": 0,
+            }
+        }
+    )
+    batch_json = json.dumps(
+        {
+            "status": "ok",
+            "windows": [
+                {
+                    "status": "ok",
+                    "resolution": "turn",
+                    "target_id": "sess-1",
+                    "start_turn": 0,
+                    "end_turn": 0,
+                    "source_hashes": ["h0"],
+                    "payload": {"user_text": "turn 0"},
+                },
+                {
+                    "status": "ok",
+                    "resolution": "turn",
+                    "target_id": "sess-1",
+                    "start_turn": 1,
+                    "end_turn": 1,
+                    "source_hashes": ["h1"],
+                    "payload": {"user_text": "turn 1"},
+                },
+            ],
+        }
+    )
+
+    _write_executable(
+        bin_dir / "transcript-tree",
+        f"""#!/usr/bin/env bash
+case "$1" in
+  pending)
+    printf '%s\\n' '{pending_json}'
+    ;;
+  next-window)
+    echo "$*" >> "{next_calls}"
+    if [ "$(wc -l < "{next_calls}")" -eq 1 ]; then
+      printf '%s\\n' '{batch_json}'
+    else
+      printf '%s\\n' '{{"status": "idle", "windows": []}}'
+    fi
+    ;;
+  record-node)
+    echo "$*" >> "{recorded_log}"
+    ;;
+esac
+""",
+    )
+    _write_executable(
+        bin_dir / "toas",
+        """#!/usr/bin/env bash
+if [ "$1" = "prompt" ]; then
+  exit 0
+fi
+printf '## TOAS:ASSISTANT\\nSummary.\\n'
+""",
+    )
+
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["HOME"] = str(tmp_path / "home")
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+
+    proc = subprocess.run(
+        [str(DISTILL_SCRIPT), "--state-root", str(tmp_path / "state"), "--count", "2"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[profile] 2 win(s):" in proc.stdout
+    assert len(next_calls.read_text(encoding="utf-8").splitlines()) == 1
+    assert "--limit 2" in next_calls.read_text(encoding="utf-8")
+    assert len(recorded_log.read_text(encoding="utf-8").splitlines()) == 2

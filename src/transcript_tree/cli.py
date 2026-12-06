@@ -22,6 +22,7 @@ from transcript_tree.refinement import (
     ProgressiveRefiner,
     apply_rules_to_ledger,
     next_window,
+    next_windows,
     record_node,
 )
 from transcript_tree.rules import NoiseRule, add_rule, load_rules
@@ -84,6 +85,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_next.add_argument("--context", type=int, default=1)
     p_next.add_argument("--batch-size", type=int, default=8)
     p_next.add_argument("--max-chars", type=int, default=4000)
+    p_next.add_argument("--limit", type=int, default=1)
 
     p_rec = sub.add_parser("record-node", help="Persist a distilled node and advance watermark")
     p_rec.add_argument("--state-root", type=Path, default=_default_state_root())
@@ -293,6 +295,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "next-window":
+        if args.limit > 1:
+            windows = next_windows(
+                ledger,
+                stage=args.stage,
+                context_size=args.context,
+                batch_size=args.batch_size,
+                max_chars=args.max_chars,
+                limit=args.limit,
+            )
+            payload = {
+                "status": "ok" if windows else "idle",
+                "windows": windows,
+            }
+            print(json.dumps(payload, indent=2))
+            return 0
         window = next_window(
             ledger,
             stage=args.stage,
