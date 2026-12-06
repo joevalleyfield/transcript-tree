@@ -310,39 +310,49 @@ class InventoryLedger:
                 pending += 1
         return len(buckets), pending
 
-    def reset_watermarks(self, *, extractive_only: bool = True) -> dict[str, int]:
+    def reset_watermarks(
+        self, *, extractive_only: bool = True, fallback_only: bool = False
+    ) -> dict[str, int]:
         """Reset watermarks so sessions can be re-distilled."""
         with self._locked():
-            return self._reset_watermarks_unlocked(extractive_only=extractive_only)
+            return self._reset_watermarks_unlocked(
+                extractive_only=extractive_only,
+                fallback_only=fallback_only,
+            )
 
-    def _reset_watermarks_unlocked(self, *, extractive_only: bool = True) -> dict[str, int]:
+    def _reset_watermarks_unlocked(
+        self, *, extractive_only: bool = True, fallback_only: bool = False
+    ) -> dict[str, int]:
         raw = self._read_inventory()
         entries_raw = raw.get("entries", {})
         reset_sessions = 0
         removed_nodes = 0
 
-        extractive_turn_ids: dict[str, set[int]] = {}
-        if extractive_only:
+        selective = extractive_only or fallback_only
+        selective_turn_ids: dict[str, set[int]] = {}
+        if selective:
             for node in self.load_nodes("turn"):
-                if node.text.startswith(f"T{node.start_turn}: "):
-                    extractive_turn_ids.setdefault(node.target_id, set()).add(node.start_turn)
+                is_extractive = extractive_only and node.text.startswith(f"T{node.start_turn}: ")
+                is_fallback = fallback_only and node.text.startswith("[fallback] ")
+                if is_extractive or is_fallback:
+                    selective_turn_ids.setdefault(node.target_id, set()).add(node.start_turn)
 
         for sid, entry_dict in entries_raw.items():
             entry = WatermarkEntry.from_dict(entry_dict)
             if entry.session.session_kind != "work":
                 continue
-            if not extractive_only:
+            if not selective:
                 entry.summarized_turn_count = 0
                 entry.session_summary_turn_count = 0
                 entries_raw[sid] = entry.to_dict()
                 reset_sessions += 1
             else:
-                ext_turns = extractive_turn_ids.get(sid, set())
-                if ext_turns:
-                    first_ext = min(ext_turns)
-                    entry.summarized_turn_count = min(entry.summarized_turn_count, first_ext)
+                sel_turns = selective_turn_ids.get(sid, set())
+                if sel_turns:
+                    first_sel = min(sel_turns)
+                    entry.summarized_turn_count = min(entry.summarized_turn_count, first_sel)
                     entry.session_summary_turn_count = min(
-                        entry.session_summary_turn_count, first_ext
+                        entry.session_summary_turn_count, first_sel
                     )
                     entries_raw[sid] = entry.to_dict()
                     reset_sessions += 1
@@ -355,17 +365,20 @@ class InventoryLedger:
             if not target_dir.exists():
                 continue
             for path in target_dir.glob("*.json"):
-                if not extractive_only or res == "group":
+                if not selective or res == "group":
                     path.unlink()
                     removed_nodes += 1
                 else:
                     node = SummaryNode.from_dict(json.loads(path.read_text("utf-8")))
-                    if (
-                        res == "turn"
-                        and node.text.startswith(f"T{node.start_turn}: ")
-                        or res == "session"
-                        and node.text.startswith("- T")
-                    ):
+                    is_extractive_node = extractive_only and (
+                        (res == "turn" and node.text.startswith(f"T{node.start_turn}: "))
+                        or (res == "session" and node.text.startswith("- T"))
+                    )
+                    is_fallback_node = fallback_only and (
+                        (res == "turn" and node.text.startswith("[fallback] "))
+                        or (res == "session" and node.target_id in selective_turn_ids)
+                    )
+                    if is_extractive_node or is_fallback_node:
                         path.unlink()
                         removed_nodes += 1
 

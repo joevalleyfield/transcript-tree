@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261206-fallback-only-reset-and-opt-in` — Added `--fallback-only` to `transcript-tree reset-watermarks` and made `[fallback]` recording in `scripts/distill-toas` opt-in via `--allow-fallback`.
 - `261206-default-toas-config-path` — Auto-discovered `${XDG_CONFIG_HOME:-$HOME/.config}/transcript-tree/toas.toml` in `scripts/run-catchup.sh` and `scripts/distill-toas` when present so `launchd` jobs pick it up without plist recreation.
 - `261206-toas-config-multi-target` — Added `--toas-config-file` / `TRANSCRIPT_TREE_TOAS_CONFIG` and `--targets` support to `scripts/distill-toas` and `scripts/run-catchup.sh`, with `GET <base_url>/models` probing, mid-run failover, and clean zero-target exit.
 - `261204-launchd-catchup-template` — Added standalone `launchd` catch-up template (`23:05`), `scripts/run-catchup.sh` (`scan` + `pending` + unbounded `distill-toas`), idempotent `scripts/install-launchd.sh` (`--dry-run` / `--uninstall`), and tests.

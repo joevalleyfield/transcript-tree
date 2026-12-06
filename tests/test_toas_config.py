@@ -440,3 +440,88 @@ printf '## TOAS:ASSISTANT\\nDistilled summary on fallback.\\n'
     assert effective_data["llm"]["base_url"] == "http://127.0.0.1:8081/v1"
     assert effective_data["llm"]["model"] == "model-b"
     assert load_toml_file(cfg)["llm"]["target"] == "a"
+
+
+def test_distill_toas_fallback_requires_opt_in(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    recorded_log = tmp_path / "recorded.log"
+    state_file = tmp_path / "done.txt"
+
+    pending_json = json.dumps(
+        {
+            "summary": {
+                "pending_turn_count": 1,
+                "total_work_sessions": 1,
+                "done_sessions": 1,
+                "pending_group_count": 0,
+            }
+        }
+    )
+    win_json = json.dumps(
+        {
+            "status": "ready",
+            "resolution": "turn",
+            "target_id": "sess-1",
+            "start_turn": 0,
+            "end_turn": 0,
+            "source_hashes": ["h1"],
+            "payload": {"user_text": "hello world"},
+        }
+    )
+
+    _write_executable(
+        bin_dir / "transcript-tree",
+        f"""#!/usr/bin/env bash
+case "$1" in
+  pending)
+    printf '%s\\n' '{pending_json}'
+    ;;
+  next-window)
+    if [ -f "{state_file}" ]; then
+      printf '%s\\n' '{{"status": "idle"}}'
+    else
+      printf '%s\\n' '{win_json}'
+    fi
+    ;;
+  record-node)
+    echo "$*" >> "{recorded_log}"
+    touch "{state_file}"
+    ;;
+esac
+""",
+    )
+    _write_executable(
+        bin_dir / "toas",
+        """#!/usr/bin/env bash
+exit 0
+""",
+    )
+
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["HOME"] = str(tmp_path / "home")
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+
+    # Without --allow-fallback, empty summary aborts and records nothing.
+    no_fb = subprocess.run(
+        [str(DISTILL_SCRIPT), "--state-root", str(tmp_path / "state")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert no_fb.returncode == 1
+    assert "aborting without recording fallback" in no_fb.stderr
+    assert not recorded_log.exists()
+
+    # With --allow-fallback, it records [fallback] ...
+    with_fb = subprocess.run(
+        [str(DISTILL_SCRIPT), "--state-root", str(tmp_path / "state"), "--allow-fallback"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "recorded fallback." in with_fb.stderr
+    assert "[fallback] turn sess-1 0..0: hello world" in recorded_log.read_text(encoding="utf-8")

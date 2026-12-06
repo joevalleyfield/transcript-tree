@@ -163,6 +163,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Reset only extractive dry-run nodes/watermarks, keeping LLM summaries",
     )
     mode_group.add_argument(
+        "--fallback-only",
+        action="store_true",
+        help="Reset only [fallback] nodes/watermarks, keeping real LLM summaries",
+    )
+    mode_group.add_argument(
         "--all",
         action="store_true",
         help="Reset all work session watermarks and distilled nodes",
@@ -333,7 +338,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "reset-watermarks":
-        result = ledger.reset_watermarks(extractive_only=args.extractive_only)
+        result = ledger.reset_watermarks(
+            extractive_only=args.extractive_only,
+            fallback_only=args.fallback_only,
+        )
         print(json.dumps(result, indent=2))
         return 0
 

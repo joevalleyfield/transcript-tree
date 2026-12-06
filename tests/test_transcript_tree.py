@@ -795,3 +795,117 @@ def test_orchestrator_subagent_brief_is_elided() -> None:
     kind, clean = classify_and_extract_tim_text(brief)
     assert kind == "mechanical_prose"
     assert clean == ""
+
+
+def test_reset_watermarks_fallback_only_preserves_llm_summaries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = tmp_path / "docs"
+    toas_dir = docs / "proj" / ".toas"
+    toas_dir.mkdir(parents=True)
+    (toas_dir / "session-a.md").write_text(
+        "## TOAS:USER\nFirst prompt\n## TOAS:ASSISTANT\nFirst answer\n",
+        encoding="utf-8",
+    )
+    (toas_dir / "session-b.md").write_text(
+        "## TOAS:USER\nSecond prompt\n## TOAS:ASSISTANT\nSecond answer\n",
+        encoding="utf-8",
+    )
+    state = tmp_path / "state"
+    assert main(["init", "--state-root", str(state)]) == 0
+    assert main(["scan", "--state-root", str(state), "--toas-root", str(docs)]) == 0
+
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "turn",
+                "--target-id",
+                "toas:proj:session-a",
+                "--start-turn",
+                "0",
+                "--end-turn",
+                "0",
+                "--text",
+                "Real LLM summary for session-a.",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "session",
+                "--target-id",
+                "toas:proj:session-a",
+                "--start-turn",
+                "0",
+                "--end-turn",
+                "0",
+                "--text",
+                "Real session summary for session-a.",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "turn",
+                "--target-id",
+                "toas:proj:session-b",
+                "--start-turn",
+                "0",
+                "--end-turn",
+                "0",
+                "--text",
+                "[fallback] turn toas:proj:session-b 0..0: Second prompt",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "session",
+                "--target-id",
+                "toas:proj:session-b",
+                "--start-turn",
+                "0",
+                "--end-turn",
+                "0",
+                "--text",
+                "Session rollup containing fallback.",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert main(["reset-watermarks", "--state-root", str(state), "--fallback-only"]) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["reset_sessions"] == 1
+    assert res["removed_nodes"] == 2
+
+    ledger = InventoryLedger(state)
+    turn_nodes = ledger.load_nodes("turn")
+    session_nodes = ledger.load_nodes("session")
+    assert [n.target_id for n in turn_nodes] == ["toas:proj:session-a"]
+    assert [n.target_id for n in session_nodes] == ["toas:proj:session-a"]
+    pending = ledger.pending_work()
+    assert [p["session_id"] for p in pending["pending_turns"]] == ["toas:proj:session-b"]

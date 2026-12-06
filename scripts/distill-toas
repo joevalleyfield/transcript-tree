@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Bounded or unbounded outer distillation loop for transcript-tree using `toas step`.
-# Usage: scripts/distill-toas [--count N] [--state-root PATH] [--scan-interval SEC] [--stage STAGE] [--toas-config-file PATH] [--targets LIST]
+# Usage: scripts/distill-toas [--count N] [--state-root PATH] [--scan-interval SEC] [--stage STAGE] [--toas-config-file PATH] [--targets LIST] [--allow-fallback]
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python_bin="${TRANSCRIPT_TREE_PYTHON:-python3}"
@@ -13,6 +13,7 @@ stage="auto"
 state_root="${TRANSCRIPT_TREE_STATE_ROOT:-$HOME/.local/state/transcript-tree}"
 toas_config_file="${TRANSCRIPT_TREE_TOAS_CONFIG:-}"
 targets="${TRANSCRIPT_TREE_TOAS_TARGETS:-}"
+allow_fallback="${TRANSCRIPT_TREE_ALLOW_FALLBACK:-0}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,8 +45,12 @@ while [ $# -gt 0 ]; do
       fi
       shift 2
       ;;
+    --allow-fallback)
+      allow_fallback=1
+      shift
+      ;;
     --help|-h)
-      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|group|weekly|monthly] [--toas-config-file PATH] [--targets LIST]"
+      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|group|weekly|monthly] [--toas-config-file PATH] [--targets LIST] [--allow-fallback]"
       exit 0
       ;;
     *)
@@ -280,6 +285,10 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
   done
 
   if [ -z "$summary" ]; then
+    if [ "$allow_fallback" != "1" ]; then
+      echo "[$done_count/$target] Empty summary from toas; aborting without recording fallback (pass --allow-fallback to opt in)." >&2
+      exit 1
+    fi
     summary=$(printf '%s' "$win" | python3 -c '
 import json, sys
 w = json.load(sys.stdin)
