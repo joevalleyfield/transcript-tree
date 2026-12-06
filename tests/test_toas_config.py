@@ -116,7 +116,9 @@ def test_select_live_target_probes_models_and_checks_auth(tmp_path: Path, monkey
             if url == "http://127.0.0.1:8081/v1/models":
                 return _FakeResponse(
                     200,
-                    json.dumps({"object": "list", "data": [{"id": "other-model"}]}).encode("utf-8"),
+                    json.dumps(
+                        {"object": "list", "data": [{"id": "other-a"}, {"id": "other-b"}]}
+                    ).encode("utf-8"),
                 )
             if url == "http://127.0.0.1:8082/v1/models":
                 seen_auth.append(auth)
@@ -177,6 +179,41 @@ endpoint = "right_ep"
     ok, detail = probe_target(selected, timeout_s=1.0, env={"CUSTOM_TOAS_KEY": "wrong"})
     assert not ok
     assert "401" in detail
+
+
+def test_select_live_target_accepts_single_model_alias(tmp_path: Path, monkeypatch: Any) -> None:
+    class _SingleModelOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
+            return _FakeResponse(
+                200,
+                json.dumps({"object": "list", "data": [{"id": "Qwen 4 A3B Q8_K_XL"}]}).encode(
+                    "utf-8"
+                ),
+            )
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **kw: _SingleModelOpener())
+
+    cfg = tmp_path / "toas.toml"
+    cfg.write_text(
+        """
+[llm]
+target = "qwen4"
+
+[llm.endpoints.qwen4]
+base_url = "http://127.0.0.1:8081/v1"
+default_model = "qwen4-35b-a3b"
+
+[llm.targets.qwen4]
+endpoint = "qwen4"
+""",
+        encoding="utf-8",
+    )
+
+    selected, diags = select_live_target(cfg, timeout_s=1.0)
+    assert selected is not None
+    assert selected.target_id == "qwen4"
+    assert selected.model == "Qwen 4 A3B Q8_K_XL"
+    assert diags == []
 
 
 def test_distill_toas_exits_cleanly_when_no_targets_are_up(tmp_path: Path) -> None:

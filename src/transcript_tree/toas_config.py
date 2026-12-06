@@ -441,12 +441,37 @@ def _extract_served_model_ids(payload: Any) -> list[str]:
     return ids
 
 
+def _match_served_model(requested_model: str, served_ids: list[str]) -> str | None:
+    if not served_ids:
+        return None
+    if not requested_model:
+        return served_ids[0]
+    if requested_model in served_ids:
+        return requested_model
+    basename = Path(requested_model).name
+    if basename in served_ids:
+        return basename
+    if len(served_ids) == 1:
+        return served_ids[0]
+    return None
+
+
 def probe_target(
     target: ResolvedToasTarget,
     *,
     timeout_s: float = 2.0,
     env: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
+    ok, detail, _ = _probe_target_with_model(target, timeout_s=timeout_s, env=env)
+    return ok, detail
+
+
+def _probe_target_with_model(
+    target: ResolvedToasTarget,
+    *,
+    timeout_s: float = 2.0,
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str, str | None]:
     env_map = env if env is not None else os.environ
     models_url = target.base_url.rstrip("/") + "/models"
     headers = {"Accept": "application/json"}
@@ -466,24 +491,25 @@ def probe_target(
         with cm as resp:
             status = getattr(resp, "status", 200)
             if status < 200 or status >= 300:
-                return False, f"HTTP {status} from {models_url}"
+                return False, f"HTTP {status} from {models_url}", None
             body = resp.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
-        return False, f"{models_url}: {exc}"
+        return False, f"{models_url}: {exc}", None
 
     try:
         payload = json.loads(body)
     except json.JSONDecodeError as exc:
-        return False, f"{models_url}: invalid JSON ({exc})"
+        return False, f"{models_url}: invalid JSON ({exc})", None
 
     served_ids = _extract_served_model_ids(payload)
     if not served_ids:
-        return False, f"{models_url}: no models advertised"
+        return False, f"{models_url}: no models advertised", None
 
-    if target.model and target.model not in served_ids:
-        return False, f"{models_url}: model {target.model!r} not in served {served_ids}"
+    matched_model = _match_served_model(target.model, served_ids)
+    if matched_model is None:
+        return False, f"{models_url}: model {target.model!r} not in served {served_ids}", None
 
-    return True, "ok"
+    return True, "ok", matched_model
 
 
 def select_live_target(
@@ -501,8 +527,20 @@ def select_live_target(
         return None, diagnostics
 
     for candidate in candidates:
-        ok, detail = probe_target(candidate, timeout_s=timeout_s, env=env)
+        ok, detail, matched_model = _probe_target_with_model(
+            candidate, timeout_s=timeout_s, env=env
+        )
         if ok:
+            if matched_model and matched_model != candidate.model:
+                candidate = ResolvedToasTarget(
+                    target_id=candidate.target_id,
+                    endpoint_id=candidate.endpoint_id,
+                    base_url=candidate.base_url,
+                    model=matched_model,
+                    api_key_source=candidate.api_key_source,
+                    api_key_ref=candidate.api_key_ref,
+                    provider=candidate.provider,
+                )
             return candidate, diagnostics
         diagnostics.append(f"target {candidate.target_id!r} ({candidate.base_url}): {detail}")
 
