@@ -117,6 +117,11 @@ run_toas_step() {
   env "${env_args[@]}" toas step --session "$sess_path" -n 1
 }
 
+default_toas_config="${XDG_CONFIG_HOME:-$HOME/.config}/transcript-tree/toas.toml"
+if [ -z "$toas_config_file" ] && [ -f "$default_toas_config" ]; then
+  toas_config_file="$default_toas_config"
+fi
+
 if [ -n "$toas_config_file" ]; then
   if [ ! -f "$toas_config_file" ]; then
     echo "toas config file not found: $toas_config_file" >&2

@@ -207,11 +207,15 @@ echo "distill:$*" >> "{call_log}"
     env = os.environ.copy()
     env.update(
         {
+            "HOME": str(tmp_path / "home"),
+            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
             "TRANSCRIPT_TREE_BIN": str(tt_stub),
             "DISTILL_TOAS_SCRIPT": str(distill_stub),
             "TRANSCRIPT_TREE_STATE_ROOT": str(state_root),
         }
     )
+    env.pop("TRANSCRIPT_TREE_TOAS_CONFIG", None)
+    env.pop("TRANSCRIPT_TREE_TOAS_TARGETS", None)
 
     proc = subprocess.run([str(RUN_SCRIPT)], env=env, capture_output=True, text=True, check=True)
     assert "Found 2 pending item(s); invoking distill-toas (unbounded)." in proc.stdout
@@ -270,3 +274,57 @@ echo "distill:$*" >> "{call_log}"
         f"distill:--state-root {state_root} --toas-config-file {toas_cfg} --targets qwen38,qwen4"
         in calls
     )
+
+
+def test_run_catchup_uses_default_xdg_toas_config_when_present(tmp_path: Path) -> None:
+    call_log = tmp_path / "calls.log"
+    pending_json = json.dumps(
+        {
+            "summary": {
+                "pending_turn_count": 1,
+                "total_work_sessions": 1,
+                "done_sessions": 1,
+                "pending_group_count": 0,
+                "pending_weekly_count": 0,
+                "pending_monthly_count": 0,
+            }
+        }
+    )
+
+    tt_stub = _write_executable(
+        tmp_path / "transcript-tree",
+        f"""#!/usr/bin/env bash
+if [ "$1" = "pending" ]; then
+  printf '%s\\n' '{pending_json}'
+fi
+""",
+    )
+    distill_stub = _write_executable(
+        tmp_path / "distill-toas",
+        f"""#!/usr/bin/env bash
+echo "distill:$*" >> "{call_log}"
+""",
+    )
+
+    state_root = tmp_path / "state"
+    xdg_dir = tmp_path / "xdg"
+    default_cfg = xdg_dir / "transcript-tree" / "toas.toml"
+    default_cfg.parent.mkdir(parents=True)
+    default_cfg.write_text("[llm]\n", encoding="utf-8")
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(tmp_path / "home"),
+            "XDG_CONFIG_HOME": str(xdg_dir),
+            "TRANSCRIPT_TREE_BIN": str(tt_stub),
+            "DISTILL_TOAS_SCRIPT": str(distill_stub),
+            "TRANSCRIPT_TREE_STATE_ROOT": str(state_root),
+        }
+    )
+    env.pop("TRANSCRIPT_TREE_TOAS_CONFIG", None)
+    env.pop("TRANSCRIPT_TREE_TOAS_TARGETS", None)
+
+    subprocess.run([str(RUN_SCRIPT)], env=env, capture_output=True, text=True, check=True)
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert f"distill:--state-root {state_root} --toas-config-file {default_cfg}" in calls

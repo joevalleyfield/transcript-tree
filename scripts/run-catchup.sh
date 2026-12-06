@@ -37,9 +37,14 @@ if [ "$pending_total" -eq 0 ]; then
 fi
 
 echo "[$(timestamp)] Found ${pending_total} pending item(s); invoking distill-toas (unbounded)."
+default_toas_config="${XDG_CONFIG_HOME:-${HOME}/.config}/transcript-tree/toas.toml"
+toas_config="${TRANSCRIPT_TREE_TOAS_CONFIG:-}"
+if [ -z "$toas_config" ] && [ -f "$default_toas_config" ]; then
+  toas_config="$default_toas_config"
+fi
 distill_args=(--state-root "$state_root")
-if [ -n "${TRANSCRIPT_TREE_TOAS_CONFIG:-}" ]; then
-  distill_args+=(--toas-config-file "$TRANSCRIPT_TREE_TOAS_CONFIG")
+if [ -n "$toas_config" ]; then
+  distill_args+=(--toas-config-file "$toas_config")
 fi
 if [ -n "${TRANSCRIPT_TREE_TOAS_TARGETS:-}" ]; then
   distill_args+=(--targets "$TRANSCRIPT_TREE_TOAS_TARGETS")
