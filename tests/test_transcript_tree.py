@@ -948,6 +948,9 @@ def test_parse_toas_markdown_folds_tool_results_and_extracts_assistant(tmp_path:
         "## TOAS:SYSTEM\n"
         "System prompt\n"
         "## TOAS:USER\n"
+        "## TOAS ROLE & WORKING STANCE\n"
+        "Pragmatic Senior Engineer preamble.\n"
+        "## TOAS:USER\n"
         "Check the failing test.\n"
         "## TOAS:ASSISTANT\n"
         '<think>Inspecting first.</think>\n<tool_call>\n{"name": "read_file", "arguments": {}}\n</tool_call>\n'

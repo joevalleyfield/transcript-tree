@@ -157,6 +157,11 @@ def _is_toas_tool_result_block(body: str) -> bool:
     return kind == "tool_result"
 
 
+def _is_toas_mechanical_preamble(body: str) -> bool:
+    kind, _ = classify_and_extract_tim_text(body)
+    return kind == "mechanical_prose"
+
+
 def parse_toas_markdown(path: Path) -> list[TurnRecord]:
     """Parse a TOAS session markdown file into logical TurnRecords."""
     text = path.read_text(encoding="utf-8", errors="replace")
@@ -186,6 +191,8 @@ def parse_toas_markdown(path: Path) -> list[TurnRecord]:
 
     def flush() -> None:
         if current_user is None:
+            return
+        if not assistant_parts and not tools and _is_toas_mechanical_preamble(current_user):
             return
         turns.append(
             TurnRecord(
