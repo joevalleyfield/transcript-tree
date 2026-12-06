@@ -2,12 +2,17 @@
 set -euo pipefail
 
 # Bounded or unbounded outer distillation loop for transcript-tree using `toas step`.
-# Usage: scripts/distill-toas [--count N] [--state-root PATH] [--scan-interval SEC] [--stage STAGE]
+# Usage: scripts/distill-toas [--count N] [--state-root PATH] [--scan-interval SEC] [--stage STAGE] [--toas-config-file PATH] [--targets LIST]
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python_bin="${TRANSCRIPT_TREE_PYTHON:-python3}"
 
 count=""
 scan_interval=300
 stage="auto"
 state_root="${TRANSCRIPT_TREE_STATE_ROOT:-$HOME/.local/state/transcript-tree}"
+toas_config_file="${TRANSCRIPT_TREE_TOAS_CONFIG:-}"
+targets="${TRANSCRIPT_TREE_TOAS_TARGETS:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,8 +32,20 @@ while [ $# -gt 0 ]; do
       stage="$2"
       shift 2
       ;;
+    --toas-config-file)
+      toas_config_file="$2"
+      shift 2
+      ;;
+    --targets)
+      if [ -n "$targets" ]; then
+        targets="${targets},$2"
+      else
+        targets="$2"
+      fi
+      shift 2
+      ;;
     --help|-h)
-      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|group|weekly|monthly]"
+      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|group|weekly|monthly] [--toas-config-file PATH] [--targets LIST]"
       exit 0
       ;;
     *)
@@ -37,6 +54,81 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+toas_config_file_abs=""
+active_target_id=""
+active_base_url=""
+active_model=""
+active_api_key_source=""
+active_api_key_ref=""
+active_provider=""
+
+select_toas_target() {
+  local probe_args=(--config "$toas_config_file_abs" --json)
+  if [ -n "$targets" ]; then
+    probe_args+=(--targets "$targets")
+  fi
+  local probe_json
+  probe_json=$(PYTHONPATH="${repo_root}/src${PYTHONPATH:+:$PYTHONPATH}" "$python_bin" -m transcript_tree.toas_config "${probe_args[@]}")
+  local status
+  status=$(printf '%s' "$probe_json" | "$python_bin" -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')
+  if [ "$status" != "ok" ]; then
+    printf '%s' "$probe_json" | "$python_bin" -c '
+import json, sys
+for line in json.load(sys.stdin).get("diagnostics", []):
+    print(f"[toas] {line}", file=sys.stderr)
+'
+    return 1
+  fi
+  eval "$(printf '%s' "$probe_json" | "$python_bin" -c '
+import json, shlex, sys
+t = json.load(sys.stdin)["target"]
+print("active_target_id=" + shlex.quote(t.get("target_id", "")))
+print("active_base_url=" + shlex.quote(t.get("base_url", "")))
+print("active_model=" + shlex.quote(t.get("model", "")))
+print("active_api_key_source=" + shlex.quote(t.get("api_key_source", "env")))
+print("active_api_key_ref=" + shlex.quote(t.get("api_key_ref", "TOAS_LLM_API_KEY")))
+print("active_provider=" + shlex.quote(t.get("provider", "")))
+')"
+  return 0
+}
+
+run_toas_step() {
+  local sess_path="$1"
+  if [ -z "$toas_config_file_abs" ]; then
+    toas step --session "$sess_path" -n 1
+    return $?
+  fi
+  local env_args=(
+    "TOAS_SYSTEM_CONFIG=$toas_config_file_abs"
+    "TOAS_LLM_BASE_URL=$active_base_url"
+    "TOAS_LLM_MODEL=$active_model"
+  )
+  if [ -n "$active_provider" ]; then
+    env_args+=("TOAS_LLM_PROVIDER=$active_provider")
+  fi
+  if [ "$active_api_key_source" = "env" ] && [ -n "$active_api_key_ref" ]; then
+    local resolved_key=""
+    resolved_key=$(printenv "$active_api_key_ref" 2>/dev/null || true)
+    if [ -n "$resolved_key" ]; then
+      env_args+=("TOAS_LLM_API_KEY=$resolved_key")
+    fi
+  fi
+  env "${env_args[@]}" toas step --session "$sess_path" -n 1
+}
+
+if [ -n "$toas_config_file" ]; then
+  if [ ! -f "$toas_config_file" ]; then
+    echo "toas config file not found: $toas_config_file" >&2
+    exit 2
+  fi
+  toas_config_file_abs=$("$python_bin" -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$toas_config_file")
+  if ! select_toas_target; then
+    echo "[toas] No configured targets are reachable; exiting cleanly."
+    exit 0
+  fi
+  echo "[toas] Using target '${active_target_id}' (${active_model} @ ${active_base_url})."
+fi
 
 pending_windows() {
   transcript-tree pending --state-root "$state_root" --json | python3 -c '
@@ -157,10 +249,22 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
 
   summary=""
   for attempt in 1 2; do
-    out=$(toas step --session "$sess" -n 1 || true)
+    step_rc=0
+    out=$(run_toas_step "$sess") || step_rc=$?
     summary=$(printf '%s\n' "$out" | awk 'found{print} /^## TOAS:ASSISTANT/{found=1}' | sed '/^$/d')
-    if [ -n "$summary" ]; then
+    if [ "$step_rc" -eq 0 ] && [ -n "$summary" ]; then
       break
+    fi
+    if [ -n "$toas_config_file_abs" ] && [ "$step_rc" -ne 0 ]; then
+      prev_target_id="$active_target_id"
+      if ! select_toas_target; then
+        echo "[toas] Active target '${prev_target_id}' failed and no configured targets are reachable; exiting cleanly."
+        rm -f "$sess"
+        exit 0
+      fi
+      if [ "$active_target_id" != "$prev_target_id" ]; then
+        echo "[toas] Switched target '${prev_target_id}' -> '${active_target_id}' (${active_model} @ ${active_base_url})."
+      fi
     fi
   done
 

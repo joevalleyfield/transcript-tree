@@ -37,5 +37,12 @@ if [ "$pending_total" -eq 0 ]; then
 fi
 
 echo "[$(timestamp)] Found ${pending_total} pending item(s); invoking distill-toas (unbounded)."
-"$distill_script" --state-root "$state_root"
+distill_args=(--state-root "$state_root")
+if [ -n "${TRANSCRIPT_TREE_TOAS_CONFIG:-}" ]; then
+  distill_args+=(--toas-config-file "$TRANSCRIPT_TREE_TOAS_CONFIG")
+fi
+if [ -n "${TRANSCRIPT_TREE_TOAS_TARGETS:-}" ]; then
+  distill_args+=(--targets "$TRANSCRIPT_TREE_TOAS_TARGETS")
+fi
+"$distill_script" "${distill_args[@]}"
 echo "[$(timestamp)] Completed transcript-tree catch-up."

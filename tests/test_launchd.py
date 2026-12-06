@@ -217,3 +217,56 @@ echo "distill:$*" >> "{call_log}"
     assert "Found 2 pending item(s); invoking distill-toas (unbounded)." in proc.stdout
     calls = call_log.read_text(encoding="utf-8").splitlines()
     assert f"distill:--state-root {state_root}" in calls
+
+
+def test_run_catchup_forwards_toas_config_and_targets(tmp_path: Path) -> None:
+    call_log = tmp_path / "calls.log"
+    pending_json = json.dumps(
+        {
+            "summary": {
+                "pending_turn_count": 1,
+                "total_work_sessions": 1,
+                "done_sessions": 1,
+                "pending_group_count": 0,
+                "pending_weekly_count": 0,
+                "pending_monthly_count": 0,
+            }
+        }
+    )
+
+    tt_stub = _write_executable(
+        tmp_path / "transcript-tree",
+        f"""#!/usr/bin/env bash
+if [ "$1" = "pending" ]; then
+  printf '%s\\n' '{pending_json}'
+fi
+""",
+    )
+    distill_stub = _write_executable(
+        tmp_path / "distill-toas",
+        f"""#!/usr/bin/env bash
+echo "distill:$*" >> "{call_log}"
+""",
+    )
+
+    state_root = tmp_path / "state"
+    toas_cfg = tmp_path / "catchup.toml"
+    toas_cfg.write_text("[llm]\n", encoding="utf-8")
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "TRANSCRIPT_TREE_BIN": str(tt_stub),
+            "DISTILL_TOAS_SCRIPT": str(distill_stub),
+            "TRANSCRIPT_TREE_STATE_ROOT": str(state_root),
+            "TRANSCRIPT_TREE_TOAS_CONFIG": str(toas_cfg),
+            "TRANSCRIPT_TREE_TOAS_TARGETS": "qwen38,qwen4",
+        }
+    )
+
+    subprocess.run([str(RUN_SCRIPT)], env=env, capture_output=True, text=True, check=True)
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert (
+        f"distill:--state-root {state_root} --toas-config-file {toas_cfg} --targets qwen38,qwen4"
+        in calls
+    )

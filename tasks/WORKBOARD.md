@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261206-toas-config-multi-target` — Added `--toas-config-file` / `TRANSCRIPT_TREE_TOAS_CONFIG` and `--targets` support to `scripts/distill-toas` and `scripts/run-catchup.sh`, with `GET <base_url>/models` probing, mid-run failover, and clean zero-target exit.
 - `261204-launchd-catchup-template` — Added standalone `launchd` catch-up template (`23:05`), `scripts/run-catchup.sh` (`scan` + `pending` + unbounded `distill-toas`), idempotent `scripts/install-launchd.sh` (`--dry-run` / `--uninstall`), and tests.
 - `261203-elide-user-text-and-subagent-brief-rules` — Elided non-Tim `user_text` in place (removing duplicate `tim_text`), updated `rules apply` to re-read cached `TurnRecord`s, and added `regex` rules for orchestrator/subagent briefs.
 - `261203-unbounded-distill-default` — Made `scripts/distill-toas` `--count` unset/unbounded by default (draining until `idle`, while keeping `--count N` to cap).
