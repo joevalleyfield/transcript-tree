@@ -244,8 +244,13 @@ def next_windows(
 
     if stage in ("auto", "turn") and pending["pending_turns"]:
         windows: list[dict[str, Any]] = []
+        session_nodes_cache: list[SummaryNode] | None = None
+        group_nodes_cache: dict[str, SummaryNode] | None = None
         for item in pending["pending_turns"]:
             sid = item["session_id"]
+            entry = entries.get(sid)
+            group_key = entry.session.group_key if entry is not None else ""
+            source_kind = entry.session.source_kind if entry is not None else ""
             turns = ledger.load_turns(sid)
             turn_idx = item["from_turn"]
             ctx: list[str] = []
@@ -254,12 +259,37 @@ def next_windows(
                     prev_node = ledger.load_node("turn", f"turn:{sid}:{prev_idx}")
                     if prev_node is not None:
                         ctx.append(prev_node.text)
+            elif context_size and turn_idx == 0 and group_key:
+                if session_nodes_cache is None:
+                    session_nodes_cache = ledger.load_nodes("session")
+                neighbor_sessions = [
+                    n
+                    for n in session_nodes_cache
+                    if n.target_id != sid
+                    and n.target_id in entries
+                    and entries[n.target_id].session.group_key == group_key
+                ]
+                if neighbor_sessions:
+                    neighbor_sessions.sort(
+                        key=lambda n: (n.source_timestamp or n.created_at, n.target_id)
+                    )
+                    ctx.extend(
+                        f"[prior session {n.target_id}] {n.text}"
+                        for n in neighbor_sessions[-context_size:]
+                    )
+                else:
+                    if group_nodes_cache is None:
+                        group_nodes_cache = {n.target_id: n for n in ledger.load_nodes("group")}
+                    if group_key in group_nodes_cache:
+                        ctx.append(f"[group {group_key}] {group_nodes_cache[group_key].text}")
             turn = turns[turn_idx]
             windows.append(
                 {
                     "status": "ok",
                     "resolution": "turn",
                     "target_id": sid,
+                    "group_key": group_key,
+                    "source_kind": source_kind,
                     "start_turn": turn_idx,
                     "end_turn": turn_idx,
                     "source_hashes": [turn.content_hash],

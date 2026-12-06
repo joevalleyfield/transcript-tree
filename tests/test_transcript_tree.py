@@ -1022,3 +1022,69 @@ def test_next_window_uses_o1_turn_context_lookup_without_scanning_all_turn_nodes
     assert win["status"] == "ok"
     assert win["start_turn"] == 1
     assert win["context"] == ["Summary of turn 0."]
+
+
+def test_next_window_turn_zero_pulls_neighboring_session_context(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    toas_dir = docs / "proj" / ".toas"
+    toas_dir.mkdir(parents=True)
+    (toas_dir / "session-01.md").write_text(
+        "## TOAS:USER\nFirst session\n## TOAS:ASSISTANT\nDone\n",
+        encoding="utf-8",
+    )
+    (toas_dir / "session-02.md").write_text(
+        "## TOAS:USER\nSecond session\n## TOAS:ASSISTANT\nNext\n",
+        encoding="utf-8",
+    )
+    state = tmp_path / "state"
+    assert main(["init", "--state-root", str(state)]) == 0
+    assert main(["scan", "--state-root", str(state), "--toas-root", str(docs)]) == 0
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "turn",
+                "--target-id",
+                "toas:proj:session-01",
+                "--start-turn",
+                "0",
+                "--end-turn",
+                "0",
+                "--text",
+                "Session 1 turn 0.",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "record-node",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "session",
+                "--target-id",
+                "toas:proj:session-01",
+                "--start-turn",
+                "0",
+                "--end-turn",
+                "0",
+                "--text",
+                "Session 1 worked on proj.",
+            ]
+        )
+        == 0
+    )
+
+    ledger = InventoryLedger(state)
+    win = next_window(ledger, stage="turn", context_size=1)
+    assert win["status"] == "ok"
+    assert win["target_id"] == "toas:proj:session-02"
+    assert win["start_turn"] == 0
+    assert win["group_key"]
+    assert win["source_kind"] == "toas"
+    assert win["context"] == ["[prior session toas:proj:session-01] Session 1 worked on proj."]

@@ -12,6 +12,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261206-neighboring-context-for-turn-0` — Added `group_key` and `source_kind` to `turn` windows and seeded `turn 0` `context` from the most recent neighboring `session` (or `group`) summary in the same `group_key`.
 - `261206-o1-turn-context-lookup` — Replaced full `load_nodes("turn")` scan in `next_windows` with O(1) `load_node("turn", f"turn:{sid}:{idx}")` lookups.
 - `261206-toas-logical-turns-and-context` — Folded `tool_result` `## TOAS:USER` blocks and `## TOAS:ASSISTANT` replies into logical turns in `parse_toas_markdown`, and kept `next_windows` to 1 turn per session per batch so running `context` stays fresh.
 - `261206-batch-next-window` — Added `--limit N` to `transcript-tree next-window` and batched window fetching (`--limit 20`) in `scripts/distill-toas` to amortize `0.85s` per-call inventory/node scan overhead.
