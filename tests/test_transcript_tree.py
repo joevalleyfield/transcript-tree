@@ -1097,3 +1097,18 @@ def test_next_window_turn_zero_pulls_neighboring_session_context(tmp_path: Path)
     assert win["group_key"]
     assert win["source_kind"] == "toas"
     assert win["context"] == ["[prior session toas:proj:session-01] Session 1 worked on proj."]
+
+
+def test_toas_retry_and_yaml_ops_are_elided_as_mechanical_prose() -> None:
+    from transcript_tree.rules import classify_and_extract_tim_text
+
+    retry_msg = (
+        "Retry failed operation (edit directly, then step):\n\n"
+        '```yaml\n- operation: shell\n  arguments:\n    argv: ["python", "-c", "pass"]\n```'
+    )
+    yaml_ops = (
+        "```yaml\n- operation: read_file\n  arguments:\n    path: AGENTS.md\n"
+        "    number_lines: true\n```"
+    )
+    assert classify_and_extract_tim_text(retry_msg) == ("mechanical_prose", "")
+    assert classify_and_extract_tim_text(yaml_ops) == ("mechanical_prose", "")

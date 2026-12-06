@@ -73,6 +73,14 @@ DEFAULT_RULES: tuple[NoiseRule, ...] = (
         "This session is being continued from a previous conversation",
     ),
     NoiseRule("toas-role-stance", "mechanical_prose", "prefix", "## TOAS ROLE & WORKING STANCE"),
+    NoiseRule("toas-retry-op", "mechanical_prose", "prefix", "Retry failed operation ("),
+    NoiseRule(
+        "toas-yaml-ops",
+        "mechanical_prose",
+        "regex",
+        r"^```yaml\s*\n-\s+operation:\s",
+        notes="TOAS YAML operation-plan blocks",
+    ),
     NoiseRule(
         "claude-omega-eng",
         "mechanical_prose",
