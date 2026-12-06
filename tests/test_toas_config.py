@@ -385,6 +385,8 @@ esac
 """,
     )
 
+    effective_cfg_snapshot = tmp_path / "effective_cfg.toml"
+
     # First call hits model-a, which marks primary down and exits 1 (ConnectError);
     # distill-toas re-probes, switches to model-b, and succeeds on retry.
     _write_executable(
@@ -393,6 +395,7 @@ esac
 if [ "$1" = "prompt" ]; then
   exit 0
 fi
+cp "${{TOAS_SYSTEM_CONFIG}}" "{effective_cfg_snapshot}"
 echo "SYS=${{TOAS_SYSTEM_CONFIG:-}}|URL=${{TOAS_LLM_BASE_URL:-}}|MODEL=${{TOAS_LLM_MODEL:-}}|KEY=${{TOAS_LLM_API_KEY:-}}" >> "{toas_env_log}"
 if [ "${{TOAS_LLM_MODEL:-}}" = "model-a" ]; then
   touch "{primary_down_flag}"
@@ -426,7 +429,14 @@ printf '## TOAS:ASSISTANT\\nDistilled summary on fallback.\\n'
     assert "Switched target 'a' -> 'b' (model-b @ http://127.0.0.1:8081/v1)" in proc.stdout
     assert "Distilled summary on fallback." in recorded_log.read_text(encoding="utf-8")
     env_lines = toas_env_log.read_text(encoding="utf-8").splitlines()
-    assert env_lines == [
-        f"SYS={cfg.resolve()}|URL=http://127.0.0.1:8080/v1|MODEL=model-a|KEY=tok-a",
-        f"SYS={cfg.resolve()}|URL=http://127.0.0.1:8081/v1|MODEL=model-b|KEY=tok-b",
-    ]
+    assert len(env_lines) == 2
+    assert env_lines[0].endswith("|URL=http://127.0.0.1:8080/v1|MODEL=model-a|KEY=tok-a")
+    assert env_lines[1].endswith("|URL=http://127.0.0.1:8081/v1|MODEL=model-b|KEY=tok-b")
+    assert not env_lines[0].startswith(f"SYS={cfg.resolve()}|")
+
+    effective_data = load_toml_file(effective_cfg_snapshot)
+    assert effective_data["generation"]["max_tokens"] == 512
+    assert effective_data["llm"]["target"] == ""
+    assert effective_data["llm"]["base_url"] == "http://127.0.0.1:8081/v1"
+    assert effective_data["llm"]["model"] == "model-b"
+    assert load_toml_file(cfg)["llm"]["target"] == "a"

@@ -56,6 +56,7 @@ while [ $# -gt 0 ]; do
 done
 
 toas_config_file_abs=""
+effective_toas_config=""
 active_target_id=""
 active_base_url=""
 active_model=""
@@ -63,8 +64,13 @@ active_api_key_source=""
 active_api_key_ref=""
 active_provider=""
 
+cleanup_temp_files() {
+  rm -f "${sess:-}" "${effective_toas_config:-}"
+}
+trap cleanup_temp_files EXIT
+
 select_toas_target() {
-  local probe_args=(--config "$toas_config_file_abs" --json)
+  local probe_args=(--config "$toas_config_file_abs" --write-effective-config "$effective_toas_config" --json)
   if [ -n "$targets" ]; then
     probe_args+=(--targets "$targets")
   fi
@@ -100,7 +106,7 @@ run_toas_step() {
     return $?
   fi
   local env_args=(
-    "TOAS_SYSTEM_CONFIG=$toas_config_file_abs"
+    "TOAS_SYSTEM_CONFIG=$effective_toas_config"
     "TOAS_LLM_BASE_URL=$active_base_url"
     "TOAS_LLM_MODEL=$active_model"
   )
@@ -128,6 +134,7 @@ if [ -n "$toas_config_file" ]; then
     exit 2
   fi
   toas_config_file_abs=$("$python_bin" -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$toas_config_file")
+  effective_toas_config="/tmp/toas-distill-cfg-$$.toml"
   if ! select_toas_target; then
     echo "[toas] No configured targets are reachable; exiting cleanly."
     exit 0
@@ -225,7 +232,6 @@ while [ -z "$count" ] || [ "$done_count" -lt "$count" ]; do
 
   iter_start=$(date +%s)
   sess="/tmp/toas-distill-$$-$i.md"
-  trap 'rm -f "$sess"' EXIT
 
   python3 -c '
 import json, sys

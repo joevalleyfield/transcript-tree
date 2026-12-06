@@ -288,6 +288,71 @@ def load_toml_file(path: Path) -> dict[str, Any]:
     return _fallback_parse_toml(raw)
 
 
+def _format_toml_key(key: str) -> str:
+    if key and all(ch.isalnum() or ch in ("_", "-") for ch in key):
+        return key
+    return json.dumps(key)
+
+
+def _format_toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_format_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        pairs = [f"{_format_toml_key(str(k))} = {_format_toml_value(v)}" for k, v in value.items()]
+        return "{ " + ", ".join(pairs) + " }"
+    return json.dumps(str(value))
+
+
+def dump_toml(data: Mapping[str, Any]) -> str:
+    lines: list[str] = []
+
+    def _emit_table(table: Mapping[str, Any], prefix: list[str]) -> None:
+        scalar_items: list[tuple[str, Any]] = []
+        subtable_items: list[tuple[str, Mapping[str, Any]]] = []
+        for k, v in table.items():
+            if isinstance(v, Mapping):
+                subtable_items.append((str(k), v))
+            else:
+                scalar_items.append((str(k), v))
+
+        if prefix and (scalar_items or not subtable_items):
+            lines.append("[" + ".".join(_format_toml_key(p) for p in prefix) + "]")
+        for k, v in scalar_items:
+            lines.append(f"{_format_toml_key(k)} = {_format_toml_value(v)}")
+        if prefix and scalar_items:
+            lines.append("")
+        for k, sub in subtable_items:
+            _emit_table(sub, [*prefix, k])
+
+    _emit_table(data, [])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_effective_toas_config(
+    source_path: Path,
+    dest_path: Path,
+    target: ResolvedToasTarget,
+) -> None:
+    data = load_toml_file(source_path)
+    llm = dict(data.get("llm") or {}) if isinstance(data.get("llm"), Mapping) else {}
+    # Clear llm.target so toas does not override TOAS_LLM_BASE_URL / TOAS_LLM_MODEL.
+    llm["target"] = ""
+    llm["base_url"] = target.base_url
+    llm["model"] = target.model
+    llm["api_key_source"] = target.api_key_source
+    llm["api_key_ref"] = target.api_key_ref
+    if target.provider:
+        llm["provider"] = target.provider
+    data["llm"] = llm
+    dest_path.write_text(dump_toml(data), encoding="utf-8")
+
+
 def _normalize_endpoints(llm: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     raw_endpoints = llm.get("endpoints")
     endpoints: dict[str, dict[str, Any]] = {}
@@ -560,6 +625,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional comma-separated target IDs in priority order",
     )
     parser.add_argument("--timeout", type=float, default=2.0, help="Probe timeout in seconds")
+    parser.add_argument(
+        "--write-effective-config",
+        type=Path,
+        default=None,
+        help="Write a non-mutating effective toas config with llm.target cleared",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON result")
     args = parser.parse_args(argv)
 
@@ -583,6 +654,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         targets_filter=targets_filter or None,
         timeout_s=args.timeout,
     )
+
+    if target is not None and args.write_effective_config is not None:
+        write_effective_toas_config(args.config, args.write_effective_config, target)
 
     if args.json:
         payload = {
