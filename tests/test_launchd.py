@@ -170,6 +170,7 @@ echo "distill:$*" >> "{call_log}"
     assert any(line.startswith("tt:scan --state-root") for line in calls)
     assert any(line.startswith("tt:pending --state-root") for line in calls)
     assert not any(line.startswith("distill:") for line in calls)
+    assert any(line.startswith("tt:reindex --state-root") for line in calls)
 
 
 def test_run_catchup_invokes_unbounded_distill_when_pending_exists(tmp_path: Path) -> None:
@@ -221,6 +222,10 @@ echo "distill:$*" >> "{call_log}"
     assert "Found 2 pending item(s); invoking distill-toas (unbounded)." in proc.stdout
     calls = call_log.read_text(encoding="utf-8").splitlines()
     assert f"distill:--state-root {state_root}" in calls
+    assert f"tt:reindex --state-root {state_root}" in calls
+    assert calls.index(f"distill:--state-root {state_root}") < calls.index(
+        f"tt:reindex --state-root {state_root}"
+    )
 
 
 def test_run_catchup_forwards_toas_config_and_targets(tmp_path: Path) -> None:
@@ -328,3 +333,79 @@ echo "distill:$*" >> "{call_log}"
     subprocess.run([str(RUN_SCRIPT)], env=env, capture_output=True, text=True, check=True)
     calls = call_log.read_text(encoding="utf-8").splitlines()
     assert f"distill:--state-root {state_root} --toas-config-file {default_cfg}" in calls
+
+
+def test_run_catchup_runs_weekly_monthly_rollups_and_reindex(tmp_path: Path) -> None:
+    call_log = tmp_path / "calls.log"
+    marker = tmp_path / "auto_done"
+    pre_auto_json = json.dumps(
+        {
+            "summary": {
+                "pending_turn_count": 1,
+                "total_work_sessions": 1,
+                "done_sessions": 1,
+                "pending_group_count": 0,
+                "pending_weekly_count": 0,
+                "pending_monthly_count": 0,
+            }
+        }
+    )
+    post_auto_json = json.dumps(
+        {
+            "summary": {
+                "pending_turn_count": 0,
+                "total_work_sessions": 1,
+                "done_sessions": 1,
+                "pending_group_count": 0,
+                "pending_weekly_count": 2,
+                "pending_monthly_count": 1,
+            }
+        }
+    )
+
+    tt_stub = _write_executable(
+        tmp_path / "transcript-tree",
+        f"""#!/usr/bin/env bash
+echo "tt:$*" >> "{call_log}"
+if [ "$1" = "pending" ]; then
+  if [ -f "{marker}" ]; then
+    printf '%s\\n' '{post_auto_json}'
+  else
+    printf '%s\\n' '{pre_auto_json}'
+  fi
+fi
+""",
+    )
+    distill_stub = _write_executable(
+        tmp_path / "distill-toas",
+        f"""#!/usr/bin/env bash
+echo "distill:$*" >> "{call_log}"
+touch "{marker}"
+""",
+    )
+
+    state_root = tmp_path / "state"
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(tmp_path / "home"),
+            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            "TRANSCRIPT_TREE_BIN": str(tt_stub),
+            "DISTILL_TOAS_SCRIPT": str(distill_stub),
+            "TRANSCRIPT_TREE_STATE_ROOT": str(state_root),
+        }
+    )
+    env.pop("TRANSCRIPT_TREE_TOAS_CONFIG", None)
+    env.pop("TRANSCRIPT_TREE_TOAS_TARGETS", None)
+
+    subprocess.run([str(RUN_SCRIPT)], env=env, capture_output=True, text=True, check=True)
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert calls == [
+        f"tt:scan --state-root {state_root}",
+        f"tt:pending --state-root {state_root} --json",
+        f"distill:--state-root {state_root}",
+        f"tt:pending --state-root {state_root} --json",
+        f"distill:--state-root {state_root} --stage weekly",
+        f"distill:--state-root {state_root} --stage monthly",
+        f"tt:reindex --state-root {state_root}",
+    ]
