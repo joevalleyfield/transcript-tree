@@ -119,7 +119,7 @@ run_toas_step() {
     return $?
   fi
   local env_args=(
-    "TOAS_SYSTEM_CONFIG=$effective_toas_config"
+    "TOAS_CONFIG_OVERRIDE=$effective_toas_config"
     "TOAS_LLM_BASE_URL=$active_base_url"
     "TOAS_LLM_MODEL=$active_model"
   )

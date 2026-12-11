@@ -395,8 +395,8 @@ esac
 if [ "$1" = "prompt" ]; then
   exit 0
 fi
-cp "${{TOAS_SYSTEM_CONFIG}}" "{effective_cfg_snapshot}"
-echo "SYS=${{TOAS_SYSTEM_CONFIG:-}}|URL=${{TOAS_LLM_BASE_URL:-}}|MODEL=${{TOAS_LLM_MODEL:-}}|KEY=${{TOAS_LLM_API_KEY:-}}" >> "{toas_env_log}"
+cp "${{TOAS_CONFIG_OVERRIDE}}" "{effective_cfg_snapshot}"
+echo "OVR=${{TOAS_CONFIG_OVERRIDE:-}}|URL=${{TOAS_LLM_BASE_URL:-}}|MODEL=${{TOAS_LLM_MODEL:-}}|KEY=${{TOAS_LLM_API_KEY:-}}" >> "{toas_env_log}"
 if [ "${{TOAS_LLM_MODEL:-}}" = "model-a" ]; then
   touch "{primary_down_flag}"
   exit 1
@@ -434,7 +434,7 @@ printf '## TOAS:ASSISTANT\\nDistilled summary on fallback.\\n'
     assert len(env_lines) == 2
     assert env_lines[0].endswith("|URL=http://127.0.0.1:8080/v1|MODEL=model-a|KEY=tok-a")
     assert env_lines[1].endswith("|URL=http://127.0.0.1:8081/v1|MODEL=model-b|KEY=tok-b")
-    assert not env_lines[0].startswith(f"SYS={cfg.resolve()}|")
+    assert not env_lines[0].startswith(f"OVR={cfg.resolve()}|")
 
     effective_data = load_toml_file(effective_cfg_snapshot)
     assert effective_data["generation"]["max_tokens"] == 512
