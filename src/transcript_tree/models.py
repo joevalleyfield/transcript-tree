@@ -8,7 +8,14 @@ from datetime import date
 from hashlib import sha256
 from typing import Any, Literal
 
-Resolution = Literal["turn", "session", "group", "weekly", "monthly"]
+Resolution = Literal["turn", "session", "day", "weekly", "monthly"]
+
+#: Backward-compatible alias map: legacy name → canonical name.
+_RESOLUTION_ALIASES: dict[str, Resolution] = {"group": "day"}
+
+def normalize_resolution(name: str) -> Resolution:
+    """Map a legacy resolution name (e.g. ``group``) to its canonical form."""
+    return _RESOLUTION_ALIASES.get(name, name)  # type: ignore[return-value]
 
 
 def stable_hash(payload: Any) -> str:
@@ -104,7 +111,7 @@ class SessionRecord:
 
 @dataclass(frozen=True)
 class SummaryNode:
-    """A distilled summary at turn, session, or group resolution."""
+    """A distilled summary at turn, session, day, weekly, or monthly resolution."""
 
     node_id: str
     resolution: Resolution

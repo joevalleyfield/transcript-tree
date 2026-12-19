@@ -98,8 +98,8 @@ def test_incremental_scan_and_progressive_refinement(tmp_path: Path) -> None:
     assert ledger.entries()["antigravity:conv-1"].session_summary_turn_count == 2
 
     # Group roll-up
-    assert refiner.step_groups() == 1
-    assert refiner.step_groups() == 0  # idempotent
+    assert refiner.step_days() == 1
+    assert refiner.step_days() == 0  # idempotent
 
     # Append a 3rd turn and re-scan: only turn 2 is new!
     _write_antigravity_transcript(
@@ -118,11 +118,11 @@ def test_incremental_scan_and_progressive_refinement(tmp_path: Path) -> None:
 
     assert refiner.step_turns() == 1
     assert refiner.step_sessions() == 1
-    assert refiner.step_groups() == 1
+    assert refiner.step_days() == 1
 
-    group_nodes = ledger.load_nodes("group")
-    assert len(group_nodes) == 1
-    assert group_nodes[0].end_turn == 2
+    day_nodes = ledger.load_nodes("day")
+    assert len(day_nodes) == 1
+    assert day_nodes[0].end_turn == 2
 
 
 def test_toas_discovery_and_cli_workflow(tmp_path: Path, capsys) -> None:
@@ -148,7 +148,7 @@ def test_toas_discovery_and_cli_workflow(tmp_path: Path, capsys) -> None:
 
     assert main(["refine", "--state-root", str(state)]) == 0
     out = capsys.readouterr().out
-    assert '"group": 1' in out
+    assert '"day": 1' in out
 
     assert main(["reset-watermarks", "--state-root", str(state), "--extractive-only"]) == 0
     res = json.loads(capsys.readouterr().out)
@@ -295,7 +295,7 @@ def test_codex_claude_meta_guard_and_window_protocol(tmp_path: Path, capsys) -> 
     )
     capsys.readouterr()
 
-    # Next window is codex turn, then sessions, then group, then idle
+    # Next window is codex turn, then sessions, then day, then idle
     assert main(["next-window", "--state-root", str(state)]) == 0
     w2 = json.loads(capsys.readouterr().out)
     assert w2["target_id"] == "codex:rollout-1"
@@ -314,7 +314,7 @@ def test_codex_claude_meta_guard_and_window_protocol(tmp_path: Path, capsys) -> 
     shown = capsys.readouterr().out
     assert "meta:claude:proj-a:sess-meta" in shown
 
-    assert main(["show", "--state-root", str(state), "--resolution", "group", "--json"]) == 0
+    assert main(["show", "--state-root", str(state), "--resolution", "day", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == []
 
 
@@ -1112,3 +1112,91 @@ def test_toas_retry_and_yaml_ops_are_elided_as_mechanical_prose() -> None:
     )
     assert classify_and_extract_tim_text(retry_msg) == ("mechanical_prose", "")
     assert classify_and_extract_tim_text(yaml_ops) == ("mechanical_prose", "")
+
+
+def test_legacy_group_nodes_and_watermarks_compat(tmp_path: Path, capsys) -> None:
+    from transcript_tree.models import SummaryNode, stable_hash
+
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    ledger.init()
+
+    # Seed legacy group_watermarks and nodes/group/*.json
+    legacy_dir = ledger.nodes_dir / "group"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    legacy_node = SummaryNode(
+        node_id="group:2026-01-15",
+        resolution="group",  # type: ignore[arg-type]
+        target_id="2026-01-15",
+        start_turn=0,
+        end_turn=3,
+        text="Legacy group summary for alpha project.",
+        source_hashes=("abc123",),
+        created_at="2026-01-15T23:59:00Z",
+        source_timestamp="2026-01-15",
+    )
+    (legacy_dir / f"{stable_hash(legacy_node.node_id)}.json").write_text(
+        json.dumps(legacy_node.to_dict(), indent=2) + "\n", encoding="utf-8"
+    )
+    inv = json.loads(ledger.inventory_path.read_text(encoding="utf-8"))
+    inv["group_watermarks"] = {"2026-01-15": "abc123"}
+    ledger.inventory_path.write_text(json.dumps(inv, indent=2) + "\n", encoding="utf-8")
+
+    # Watermarks merge legacy group_watermarks
+    assert ledger.day_watermarks() == {"2026-01-15": "abc123"}
+    assert ledger.group_watermarks() == {"2026-01-15": "abc123"}
+
+    # show works for both --resolution day and --resolution group
+    assert main(["show", "--state-root", str(state), "--resolution", "day", "--json"]) == 0
+    shown_day = json.loads(capsys.readouterr().out)
+    assert len(shown_day) == 1
+    assert shown_day[0]["target_id"] == "2026-01-15"
+
+    assert main(["show", "--state-root", str(state), "--resolution", "group", "--json"]) == 0
+    shown_group = json.loads(capsys.readouterr().out)
+    assert len(shown_group) == 1
+    assert shown_group[0]["node_id"] == "group:2026-01-15"
+
+    # search --resolution day and --resolution group both find legacy node
+    assert (
+        main(["search", "--state-root", str(state), "--resolution", "day", "alpha", "--json"]) == 0
+    )
+    hits_day = json.loads(capsys.readouterr().out)
+    assert len(hits_day) == 1
+    assert hits_day[0]["resolution"] == "day"
+
+    assert (
+        main(["search", "--state-root", str(state), "--resolution", "group", "alpha", "--json"]) == 0
+    )
+    hits_group = json.loads(capsys.readouterr().out)
+    assert len(hits_group) == 1
+
+    # weekly roll-up sees legacy day node
+    assert main(["next-window", "--state-root", str(state), "--stage", "weekly"]) == 0
+    w_week = json.loads(capsys.readouterr().out)
+    assert w_week["status"] == "ok"
+    assert w_week["target_id"] == "2026-W03"
+    assert len(w_week["payload"]) == 1
+
+    # Re-distilling the same date writes canonical day: node; load_nodes deduplicates by target_id
+    day_node = SummaryNode(
+        node_id="day:2026-01-15",
+        resolution="day",
+        target_id="2026-01-15",
+        start_turn=0,
+        end_turn=4,
+        text="Canonical day summary for alpha project.",
+        source_hashes=("def456",),
+        created_at="2026-01-16T00:00:00Z",
+        source_timestamp="2026-01-15",
+    )
+    ledger.save_node(day_node)
+    loaded = ledger.load_nodes("day")
+    assert len(loaded) == 1
+    assert loaded[0].node_id == "day:2026-01-15"
+
+    # reset-watermarks removes both nodes/day/ and legacy nodes/group/
+    assert main(["reset-watermarks", "--state-root", str(state), "--all"]) == 0
+    capsys.readouterr()
+    assert ledger.load_nodes("day") == []
+    assert list(legacy_dir.glob("*.json")) == []

@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from transcript_tree.ledger import InventoryLedger
+from transcript_tree.models import normalize_resolution
 
-_RESOLUTIONS = ("turn", "session", "group", "weekly", "monthly")
+_RESOLUTIONS = ("turn", "session", "day", "weekly", "monthly")
 
 
 def _index_path(ledger: InventoryLedger) -> Path:
@@ -51,7 +52,7 @@ def rebuild_search_index(ledger: InventoryLedger) -> dict[str, int]:
                 rows.append(
                     (
                         node.node_id,
-                        node.resolution,
+                        normalize_resolution(node.resolution),
                         node.target_id,
                         sk,
                         node.source_timestamp,

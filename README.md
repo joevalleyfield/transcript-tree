@@ -17,8 +17,8 @@ and distilling them progressively—one bite at a time:
      context window into a compact factual turn record.
    - **Conversation-by-conversation (`session`):** Incrementally rolls turn
      records into a session narrative as new turns arrive.
-   - **Group-by-group (`group`):** Aggregates session narratives across time
-     windows (daily / weekly / monthly) or project clusters.
+   - **Day-by-day (`day`):** Aggregates session narratives across calendar
+     days into compact daily arcs.
 
 ## Installation
 
@@ -35,7 +35,7 @@ transcript-tree init
 transcript-tree scan        # defaults to Antigravity, Codex, Claude, pi, OpenCode, and ~/Documents/.toas
 transcript-tree pending
 transcript-tree refine --dry-run
-transcript-tree show --resolution group
+transcript-tree show --resolution day
 ```
 
 Pass explicit `--antigravity-root`, `--codex-root`, `--claude-root`,

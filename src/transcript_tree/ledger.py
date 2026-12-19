@@ -73,11 +73,11 @@ class InventoryLedger:
     def init(self) -> None:
         self.state_root.mkdir(parents=True, exist_ok=True)
         self.turns_dir.mkdir(exist_ok=True)
-        for res in ("turn", "session", "group", "weekly", "monthly"):
+        for res in ("turn", "session", "day", "weekly", "monthly"):
             (self.nodes_dir / res).mkdir(parents=True, exist_ok=True)
         with self._locked():
             if not self.inventory_path.exists():
-                self._write_inventory({"entries": {}, "group_watermarks": {}})
+                self._write_inventory({"entries": {}, "day_watermarks": {}})
 
     def _read_inventory(self) -> dict[str, Any]:
         if not self.inventory_path.exists():
@@ -95,14 +95,24 @@ class InventoryLedger:
         raw = self._read_inventory()
         return {k: WatermarkEntry.from_dict(v) for k, v in raw.get("entries", {}).items()}
 
-    def group_watermarks(self) -> dict[str, str]:
-        return dict(self._read_inventory().get("group_watermarks", {}))
+    def day_watermarks(self) -> dict[str, str]:
+        """Return day-level watermarks, merging legacy ``group_watermarks``."""
+        raw = self._read_inventory()
+        merged: dict[str, str] = dict(raw.get("group_watermarks", {}))
+        merged.update(raw.get("day_watermarks", {}))
+        return merged
 
-    def set_group_watermark(self, group_key: str, digest: str) -> None:
+    # Keep old name as a compatibility shim.
+    group_watermarks = day_watermarks
+
+    def set_day_watermark(self, day_key: str, digest: str) -> None:
         with self._locked():
             raw = self._read_inventory()
-            raw.setdefault("group_watermarks", {})[group_key] = digest
+            raw.setdefault("day_watermarks", {})[day_key] = digest
             self._write_inventory(raw)
+
+    # Keep old name as a compatibility shim.
+    set_group_watermark = set_day_watermark
 
     def period_watermarks(self, period: str) -> dict[str, str]:
         return dict(self._read_inventory().get(f"{period}_watermarks", {}))
@@ -199,6 +209,9 @@ class InventoryLedger:
             return []
         return [TurnRecord.from_dict(item) for item in json.loads(path.read_text("utf-8"))]
 
+    #: Maps canonical resolution to legacy directory names for fallback reads.
+    _LEGACY_NODE_DIRS: dict[str, str] = {"day": "group", "group": "day"}
+
     def save_node(self, node: SummaryNode) -> None:
         target_dir = self.nodes_dir / node.resolution
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -206,32 +219,43 @@ class InventoryLedger:
         path.write_text(json.dumps(node.to_dict(), indent=2) + "\n", encoding="utf-8")
 
     def load_node(self, resolution: str, node_id: str) -> SummaryNode | None:
-        path = self.nodes_dir / resolution / f"{stable_hash(node_id)}.json"
-        if not path.exists():
-            return None
-        return SummaryNode.from_dict(json.loads(path.read_text("utf-8")))
+        for res in (resolution, self._LEGACY_NODE_DIRS.get(resolution, "")):
+            if not res:
+                continue
+            path = self.nodes_dir / res / f"{stable_hash(node_id)}.json"
+            if path.exists():
+                return SummaryNode.from_dict(json.loads(path.read_text("utf-8")))
+        return None
 
     def load_nodes(self, resolution: str) -> list[SummaryNode]:
-        target_dir = self.nodes_dir / resolution
-        if not target_dir.exists():
-            return []
-        nodes = [
-            SummaryNode.from_dict(json.loads(p.read_text("utf-8")))
-            for p in sorted(target_dir.glob("*.json"))
-        ]
+        dedup_by_target = resolution in ("day", "group")
+        seen_keys: set[str] = set()
+        nodes: list[SummaryNode] = []
+        for res in (resolution, self._LEGACY_NODE_DIRS.get(resolution, "")):
+            if not res:
+                continue
+            target_dir = self.nodes_dir / res
+            if not target_dir.exists():
+                continue
+            for p in sorted(target_dir.glob("*.json")):
+                node = SummaryNode.from_dict(json.loads(p.read_text("utf-8")))
+                dedup_key = node.target_id if dedup_by_target else node.node_id
+                if dedup_key not in seen_keys:
+                    seen_keys.add(dedup_key)
+                    nodes.append(node)
         return sorted(nodes, key=lambda n: (n.target_id, n.start_turn, n.node_id))
 
     def pending_work(self) -> dict[str, Any]:
         entries = self.entries()
         pending_turns: list[dict[str, Any]] = []
         pending_sessions: list[str] = []
-        sessions_by_group: dict[str, list[WatermarkEntry]] = {}
+        sessions_by_day: dict[str, list[WatermarkEntry]] = {}
 
         for sid in sorted(entries):
             entry = entries[sid]
             if entry.session.session_kind != "work":
                 continue
-            sessions_by_group.setdefault(entry.session.group_key, []).append(entry)
+            sessions_by_day.setdefault(entry.session.group_key, []).append(entry)
             if entry.summarized_turn_count < entry.session.turn_count:
                 pending_turns.append(
                     {
@@ -244,21 +268,21 @@ class InventoryLedger:
                 pending_sessions.append(sid)
 
         session_nodes = {n.target_id: n for n in self.load_nodes("session")}
-        group_watermarks = self.group_watermarks()
-        pending_groups: list[str] = []
-        for group_key in sorted(sessions_by_group):
-            group_nodes = [
+        day_wmarks = self.day_watermarks()
+        pending_days: list[str] = []
+        for day_key in sorted(sessions_by_day):
+            day_nodes = [
                 session_nodes[e.session.session_id]
-                for e in sessions_by_group[group_key]
+                for e in sessions_by_day[day_key]
                 if e.session.session_id in session_nodes
             ]
-            if not group_nodes:
+            if not day_nodes:
                 continue
             digest = stable_hash(
-                [n.source_hashes for n in group_nodes] + [n.end_turn for n in group_nodes]
+                [n.source_hashes for n in day_nodes] + [n.end_turn for n in day_nodes]
             )
-            if group_watermarks.get(group_key) != digest:
-                pending_groups.append(group_key)
+            if day_wmarks.get(day_key) != digest:
+                pending_days.append(day_key)
 
         work_entries = [e for e in entries.values() if e.session.session_kind == "work"]
         done_turns = sum(min(e.summarized_turn_count, e.session.turn_count) for e in work_entries)
@@ -274,14 +298,16 @@ class InventoryLedger:
             if e.session.session_kind != "work":
                 skipped[e.session.session_kind] = skipped.get(e.session.session_kind, 0) + 1
 
-        group_nodes = self.load_nodes("group")
-        weekly_counts = self._pending_period_counts(group_nodes, "weekly")
-        monthly_counts = self._pending_period_counts(group_nodes, "monthly")
+        day_nodes = self.load_nodes("day")
+        weekly_counts = self._pending_period_counts(day_nodes, "weekly")
+        monthly_counts = self._pending_period_counts(day_nodes, "monthly")
 
         return {
             "pending_turns": pending_turns,
             "pending_sessions": pending_sessions,
-            "pending_groups": pending_groups,
+            "pending_days": pending_days,
+            # Legacy key kept for backward compatibility.
+            "pending_groups": pending_days,
             "summary": {
                 "done_turns": done_turns,
                 "total_turns": total_turns,
@@ -289,8 +315,11 @@ class InventoryLedger:
                 "turn_complete_sessions": turn_complete_sessions,
                 "done_sessions": done_sessions,
                 "total_work_sessions": len(work_entries),
-                "total_groups": len(sessions_by_group),
-                "pending_group_count": len(pending_groups),
+                "total_days": len(sessions_by_day),
+                "pending_day_count": len(pending_days),
+                # Legacy keys kept for backward compatibility.
+                "total_groups": len(sessions_by_day),
+                "pending_group_count": len(pending_days),
                 "total_weekly": weekly_counts[0],
                 "pending_weekly_count": weekly_counts[1],
                 "total_monthly": monthly_counts[0],
@@ -300,10 +329,10 @@ class InventoryLedger:
         }
 
     def _pending_period_counts(
-        self, group_nodes: list[SummaryNode], period: str
+        self, day_nodes: list[SummaryNode], period: str
     ) -> tuple[int, int]:
         buckets: dict[str, list[SummaryNode]] = {}
-        for node in group_nodes:
+        for node in day_nodes:
             key = period_key(node.target_id, period)
             if key:
                 buckets.setdefault(key, []).append(node)
@@ -363,15 +392,16 @@ class InventoryLedger:
                     entries_raw[sid] = entry.to_dict()
                     reset_sessions += 1
 
-        raw["group_watermarks"] = {}
+        raw["day_watermarks"] = {}
+        raw.pop("group_watermarks", None)
         self._write_inventory(raw)
 
-        for res in ("turn", "session", "group"):
+        for res in ("turn", "session", "day", "group"):
             target_dir = self.nodes_dir / res
             if not target_dir.exists():
                 continue
             for path in target_dir.glob("*.json"):
-                if not selective or res == "group":
+                if not selective or res in ("day", "group"):
                     path.unlink()
                     removed_nodes += 1
                 else:

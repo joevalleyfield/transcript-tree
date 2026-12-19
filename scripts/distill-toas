@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --help|-h)
-      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|group|weekly|monthly] [--toas-config-file PATH] [--targets LIST] [--allow-fallback]"
+      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|day|group|weekly|monthly] [--toas-config-file PATH] [--targets LIST] [--allow-fallback]"
       exit 0
       ;;
     *)
@@ -163,21 +163,21 @@ s = p.get("summary", {})
 stage = sys.argv[1]
 turns = s.get("pending_turn_count", 0)
 sessions = s.get("total_work_sessions", 0) - s.get("done_sessions", 0)
-groups = s.get("pending_group_count", 0)
+days = s.get("pending_day_count", s.get("pending_group_count", 0))
 weekly = s.get("pending_weekly_count", 0)
 monthly = s.get("pending_monthly_count", 0)
 if stage == "turn":
     print(max(0, turns))
 elif stage == "session":
     print(max(0, sessions))
-elif stage == "group":
-    print(max(0, groups))
+elif stage in ("group", "day"):
+    print(max(0, days))
 elif stage == "weekly":
     print(max(0, weekly))
 elif stage == "monthly":
     print(max(0, monthly))
 else:
-    print(max(0, turns + sessions + groups))
+    print(max(0, turns + sessions + days))
 ' "$stage"
 }
 

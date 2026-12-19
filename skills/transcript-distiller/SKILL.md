@@ -1,6 +1,6 @@
 ---
 name: transcript-distiller
-description: Context-bounded progressive summarizer for transcript-tree. Pulls one bounded window at a time (turn -> session -> group), distills it, and records the node to advance watermarks without loading raw transcripts into context.
+description: Context-bounded progressive summarizer for transcript-tree. Pulls one bounded window at a time (turn -> session -> day -> weekly -> monthly), distills it, and records the node to advance watermarks without loading raw transcripts into context.
 ---
 
 # Transcript Distiller Skill
@@ -33,13 +33,13 @@ provenance only and never recursively summarize this session.
    If `status` is `"idle"`, stop.
 
 2. Distill `payload` using `context` (preceding turn summaries or prior
-   session/group summary):
+   session/day summary):
    - **`turn`:** 1–3 concise sentences capturing what was asked, what changed or
      was decided, and any tools/files involved.
    - **`session`:** Fold the new `turn` summaries onto `context` (the prior
      session summary) into a cohesive narrative: starting point, key shifts,
      landed artifacts, and next open question.
-   - **`group`:** Synthesize the `session` summaries in the group/day window into
+   - **`day`:** Synthesize the `session` summaries in the day window into
      a compact cross-session arc.
 
 3. Persist the distilled node and advance the watermark:

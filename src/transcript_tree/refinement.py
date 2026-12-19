@@ -18,7 +18,7 @@ from transcript_tree.rules import classify_and_extract_tim_text, load_rules
 
 
 class Summarizer(Protocol):
-    """Backend interface for distilling turns, sessions, and groups."""
+    """Backend interface for distilling turns, sessions, and days."""
 
     def summarize_turn(
         self,
@@ -34,12 +34,15 @@ class Summarizer(Protocol):
         prior_session_node: SummaryNode | None,
     ) -> str: ...
 
-    def summarize_group(
+    def summarize_day(
         self,
-        group_key: str,
+        day_key: str,
         session_nodes: list[SummaryNode],
-        prior_group_node: SummaryNode | None,
+        prior_day_node: SummaryNode | None,
     ) -> str: ...
+
+    # Backward-compatible alias.
+    summarize_group = summarize_day
 
 
 class ExtractiveSummarizer:
@@ -65,21 +68,24 @@ class ExtractiveSummarizer:
         bullets = "\n".join(f"- {n.text}" for n in turn_nodes)
         return f"{prior}{bullets}".strip()
 
-    def summarize_group(
+    def summarize_day(
         self,
-        group_key: str,
+        day_key: str,
         session_nodes: list[SummaryNode],
-        prior_group_node: SummaryNode | None,
+        prior_day_node: SummaryNode | None,
     ) -> str:
-        lines = [f"Group {group_key} ({len(session_nodes)} session(s)):"]
+        lines = [f"Day {day_key} ({len(session_nodes)} session(s)):"]
         for node in session_nodes:
             first_line = node.text.splitlines()[0] if node.text else ""
             lines.append(f"* {node.target_id} (turns 0..{node.end_turn}): {first_line}")
         return "\n".join(lines)
 
+    # Backward-compatible alias.
+    summarize_group = summarize_day
+
 
 class ProgressiveRefiner:
-    """Drives bounded turn -> session -> group refinement with watermarks."""
+    """Drives bounded turn -> session -> day refinement with watermarks."""
 
     def __init__(
         self,
@@ -187,44 +193,48 @@ class ProgressiveRefiner:
                 processed += 1
         return processed
 
-    def step_groups(self, limit: int | None = None) -> int:
+    def step_days(self, limit: int | None = None) -> int:
+        """Distill pending day-level summaries.  Alias: step_groups."""
         processed = 0
-        pending_groups = self.ledger.pending_work()["pending_groups"]
+        pending_days = self.ledger.pending_work()["pending_days"]
         entries = self.ledger.entries()
         session_nodes = {n.target_id: n for n in self.ledger.load_nodes("session")}
-        prior_groups = {n.target_id: n for n in self.ledger.load_nodes("group")}
+        prior_days = {n.target_id: n for n in self.ledger.load_nodes("day")}
 
-        by_group: dict[str, list[SummaryNode]] = {}
+        by_day: dict[str, list[SummaryNode]] = {}
         for entry in entries.values():
             if entry.session.session_kind != "work":
                 continue
             node = session_nodes.get(entry.session.session_id)
             if node is not None:
-                by_group.setdefault(entry.session.group_key, []).append(node)
+                by_day.setdefault(entry.session.group_key, []).append(node)
 
-        for group_key in pending_groups:
+        for day_key in pending_days:
             if limit is not None and processed >= limit:
                 return processed
-            nodes = sorted(by_group.get(group_key, []), key=lambda n: n.target_id)
+            nodes = sorted(by_day.get(day_key, []), key=lambda n: n.target_id)
             if not nodes:
                 continue
-            text = self.summarizer.summarize_group(group_key, nodes, prior_groups.get(group_key))
+            text = self.summarizer.summarize_day(day_key, nodes, prior_days.get(day_key))
             digest = stable_hash([n.source_hashes for n in nodes] + [n.end_turn for n in nodes])
-            group_node = SummaryNode(
-                node_id=f"group:{group_key}",
-                resolution="group",
-                target_id=group_key,
+            day_node = SummaryNode(
+                node_id=f"day:{day_key}",
+                resolution="day",
+                target_id=day_key,
                 start_turn=0,
                 end_turn=sum(n.end_turn + 1 for n in nodes) - 1,
                 text=text,
                 source_hashes=(digest,),
                 created_at=_now_iso(),
-                source_timestamp=group_key,
+                source_timestamp=day_key,
             )
-            self.ledger.save_node(group_node)
-            self.ledger.set_group_watermark(group_key, digest)
+            self.ledger.save_node(day_node)
+            self.ledger.set_day_watermark(day_key, digest)
             processed += 1
         return processed
+
+    # Backward-compatible alias.
+    step_groups = step_days
 
 
 def next_windows(
@@ -245,7 +255,7 @@ def next_windows(
     if stage in ("auto", "turn") and pending["pending_turns"]:
         windows: list[dict[str, Any]] = []
         session_nodes_cache: list[SummaryNode] | None = None
-        group_nodes_cache: dict[str, SummaryNode] | None = None
+        day_nodes_cache: dict[str, SummaryNode] | None = None
         for item in pending["pending_turns"]:
             sid = item["session_id"]
             entry = entries.get(sid)
@@ -278,10 +288,10 @@ def next_windows(
                         for n in neighbor_sessions[-context_size:]
                     )
                 else:
-                    if group_nodes_cache is None:
-                        group_nodes_cache = {n.target_id: n for n in ledger.load_nodes("group")}
-                    if group_key in group_nodes_cache:
-                        ctx.append(f"[group {group_key}] {group_nodes_cache[group_key].text}")
+                    if day_nodes_cache is None:
+                        day_nodes_cache = {n.target_id: n for n in ledger.load_nodes("day")}
+                    if group_key in day_nodes_cache:
+                        ctx.append(f"[day {group_key}] {day_nodes_cache[group_key].text}")
             turn = turns[turn_idx]
             windows.append(
                 {
@@ -367,23 +377,23 @@ def _next_non_turn_window(
             "payload": [{"turn": n.start_turn, "summary": n.text} for n in turn_nodes],
         }
 
-    if stage in ("auto", "group") and pending["pending_groups"]:
-        group_key = pending["pending_groups"][0]
+    if stage in ("auto", "group", "day") and pending["pending_days"]:
+        day_key = pending["pending_days"][0]
         session_nodes = [
             n
             for n in ledger.load_nodes("session")
             if n.target_id in entries
             and entries[n.target_id].session.session_kind == "work"
-            and entries[n.target_id].session.group_key == group_key
+            and entries[n.target_id].session.group_key == day_key
         ]
         digest = stable_hash(
             [n.source_hashes for n in session_nodes] + [n.end_turn for n in session_nodes]
         )
-        prior = next((n for n in ledger.load_nodes("group") if n.target_id == group_key), None)
+        prior = next((n for n in ledger.load_nodes("day") if n.target_id == day_key), None)
         return {
             "status": "ok",
-            "resolution": "group",
-            "target_id": group_key,
+            "resolution": "day",
+            "target_id": day_key,
             "start_turn": 0,
             "end_turn": sum(n.end_turn + 1 for n in session_nodes) - 1,
             "source_hashes": [digest],
@@ -395,9 +405,9 @@ def _next_non_turn_window(
         }
 
     if stage in ("weekly", "monthly"):
-        group_nodes = ledger.load_nodes("group")
+        day_nodes = ledger.load_nodes("day")
         buckets: dict[str, list[SummaryNode]] = {}
-        for node in group_nodes:
+        for node in day_nodes:
             key = period_key(node.target_id, stage)
             if key:
                 buckets.setdefault(key, []).append(node)
@@ -454,13 +464,13 @@ def record_node(
             )
     elif resolution == "session" and target_id in entries:
         source_timestamp = entries[target_id].session.updated_at
-    elif resolution == "group":
-        group_sessions = [
+    elif resolution in ("day", "group"):
+        day_sessions = [
             e.session.updated_at
             for e in entries.values()
             if e.session.group_key == target_id and e.session.updated_at
         ]
-        source_timestamp = max(group_sessions) if group_sessions else target_id
+        source_timestamp = max(day_sessions) if day_sessions else target_id
     elif resolution in ("weekly", "monthly"):
         source_timestamp = target_id
 
@@ -487,9 +497,9 @@ def record_node(
         entry = ledger.entries()[target_id]
         entry.session_summary_turn_count = max(entry.session_summary_turn_count, end_turn + 1)
         ledger.update_entry(entry)
-    elif resolution == "group":
+    elif resolution in ("day", "group"):
         digest = source_hashes[0] if source_hashes else stable_hash(text)
-        ledger.set_group_watermark(target_id, digest)
+        ledger.set_day_watermark(target_id, digest)
     elif resolution in ("weekly", "monthly"):
         digest = source_hashes[0] if source_hashes else stable_hash(text)
         ledger.set_period_watermark(resolution, target_id, digest)

@@ -4,7 +4,7 @@
 
 `transcript-tree` maintains an incremental, machine-local inventory of
 session transcripts across heterogeneous sources and drives multi-resolution
-progressive refinement (`turn` -> `session` -> `group`).
+progressive refinement (`turn` -> `session` -> `day` -> `weekly` -> `monthly`).
 
 ## VCS
 

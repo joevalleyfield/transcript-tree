@@ -17,6 +17,7 @@ from transcript_tree.adapters import (
     discover_toas_sessions,
 )
 from transcript_tree.ledger import InventoryLedger
+from transcript_tree.models import normalize_resolution
 from transcript_tree.refinement import (
     ExtractiveSummarizer,
     ProgressiveRefiner,
@@ -65,13 +66,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--opencode-db", type=Path, action="append", default=[])
     p_scan.add_argument("--chatgpt-root", type=Path, action="append", default=[])
 
-    p_pending = sub.add_parser("pending", help="Show pending turn/session/group work")
+    p_pending = sub.add_parser("pending", help="Show pending turn/session/day work")
     p_pending.add_argument("--state-root", type=Path, default=_default_state_root())
     p_pending.add_argument("--json", action="store_true")
 
     p_refine = sub.add_parser("refine", help="Run windowed progressive refinement")
     p_refine.add_argument("--state-root", type=Path, default=_default_state_root())
-    p_refine.add_argument("--stage", choices=["all", "turn", "session", "group"], default="all")
+    p_refine.add_argument("--stage", choices=["all", "turn", "session", "day", "group"], default="all")
     p_refine.add_argument("--limit", type=int, default=None)
     p_refine.add_argument("--dry-run", action="store_true")
 
@@ -79,7 +80,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_next.add_argument("--state-root", type=Path, default=_default_state_root())
     p_next.add_argument(
         "--stage",
-        choices=["auto", "turn", "session", "group", "weekly", "monthly"],
+        choices=["auto", "turn", "session", "day", "group", "weekly", "monthly"],
         default="auto",
     )
     p_next.add_argument("--context", type=int, default=1)
@@ -91,7 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--state-root", type=Path, default=_default_state_root())
     p_rec.add_argument(
         "--resolution",
-        choices=["turn", "session", "group", "weekly", "monthly"],
+        choices=["turn", "session", "day", "group", "weekly", "monthly"],
         required=True,
     )
     p_rec.add_argument("--target-id", required=True)
@@ -104,8 +105,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--state-root", type=Path, default=_default_state_root())
     p_show.add_argument(
         "--resolution",
-        choices=["group", "session", "turn", "weekly", "monthly"],
-        default="group",
+        choices=["day", "group", "session", "turn", "weekly", "monthly"],
+        default="day",
     )
     p_show.add_argument("--target-id", default=None)
     p_show.add_argument("--json", action="store_true")
@@ -118,7 +119,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--state-root", type=Path, default=_default_state_root())
     p_search.add_argument(
         "--resolution",
-        choices=["turn", "session", "group", "weekly", "monthly"],
+        choices=["turn", "session", "day", "group", "weekly", "monthly"],
         default=None,
     )
     p_search.add_argument("--source-kind", default=None)
@@ -254,7 +255,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{s['pending_turn_count']} pending) | "
                 f"sessions: {s['done_sessions']} / {s['total_work_sessions']} "
                 f"({s['turn_complete_sessions']} turn-complete) | "
-                f"groups: {s['total_groups'] - s['pending_group_count']} / {s['total_groups']} | "
+                f"days: {s['total_days'] - s['pending_day_count']} / {s['total_days']} | "
                 f"weekly: {s['total_weekly'] - s['pending_weekly_count']} / {s['total_weekly']} | "
                 f"monthly: {s['total_monthly'] - s['pending_monthly_count']} / {s['total_monthly']}"
             )
@@ -276,21 +277,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "session": len(pending["pending_sessions"])
                     if args.stage in ("all", "session")
                     else 0,
-                    "group": len(pending["pending_groups"])
-                    if args.stage in ("all", "group")
+                    "day": len(pending["pending_days"])
+                    if args.stage in ("all", "group", "day")
                     else 0,
                 },
             }
             print(json.dumps(counts, indent=2))
             return 0
         refiner = ProgressiveRefiner(ledger, ExtractiveSummarizer())
-        counts = {"turn": 0, "session": 0, "group": 0}
+        counts = {"turn": 0, "session": 0, "day": 0}
         if args.stage in ("all", "turn"):
             counts["turn"] = refiner.step_turns(limit=args.limit)
         if args.stage in ("all", "session"):
             counts["session"] = refiner.step_sessions(limit=args.limit)
-        if args.stage in ("all", "group"):
-            counts["group"] = refiner.step_groups(limit=args.limit)
+        if args.stage in ("all", "group", "day"):
+            counts["day"] = refiner.step_days(limit=args.limit)
         print(json.dumps(counts, indent=2))
         return 0
 
@@ -324,7 +325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         hashes = tuple(h for h in args.source_hashes.split(",") if h)
         node = record_node(
             ledger,
-            resolution=args.resolution,
+            resolution=normalize_resolution(args.resolution),
             target_id=args.target_id,
             start_turn=args.start_turn,
             end_turn=args.end_turn,
@@ -335,13 +336,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "show":
-        nodes = ledger.load_nodes(args.resolution)
+        res = normalize_resolution(args.resolution)
+        nodes = ledger.load_nodes(res)
         if args.target_id:
             nodes = [n for n in nodes if n.target_id == args.target_id]
         if args.json:
             print(json.dumps([n.to_dict() for n in nodes], indent=2))
         elif not nodes:
-            print(f"No {args.resolution} nodes recorded yet.")
+            print(f"No {res} nodes recorded yet.")
         else:
             for node in nodes:
                 ts = f" | {node.source_timestamp}" if node.source_timestamp else ""
@@ -371,7 +373,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         hits = search_nodes(
             ledger,
             args.query,
-            resolution=args.resolution,
+            resolution=normalize_resolution(args.resolution) if args.resolution else None,
             source_kind=args.source_kind,
             since=args.since,
             until=args.until,
