@@ -33,3 +33,9 @@ gate and must pass Ruff formatting, Ruff lint, the full pytest suite with the
 statement-and-branch coverage requirement configured in `pyproject.toml`, and
 `uv build`. Documentation and task-only commits may use narrower checks when no
 source or test files are changed.
+
+**Coverage ratchet cadence (until 100%):** Interleave a dedicated
+quality/coverage-ratchet commit between every feature commit until
+`--cov-fail-under=100` is reached (`tasks/open/261219-coverage-ratchet-to-100.md`).
+Each quality commit closes uncovered statements/branches in a coherent slice and
+raises `--cov-fail-under` in `pyproject.toml` to lock in the gain.

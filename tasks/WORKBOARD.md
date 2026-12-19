@@ -6,7 +6,7 @@
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
-- [`261219-coverage-ratchet-to-100`](open/261219-coverage-ratchet-to-100.md) — Ratchet statement and branch coverage from the initial `75%` floor to `100%` module by module.
+- [`261219-coverage-ratchet-to-100`](open/261219-coverage-ratchet-to-100.md) — Ratchet statement and branch coverage from `75%` to `100%` via interleaved quality commits (one quality commit between every feature commit).
 - [`261219-configurable-day-boundaries`](open/261219-configurable-day-boundaries.md) — Replace hardcoded UTC midnight `group_key` slicing with configurable local timezone and day-rollover boundaries.
 - [`261211-search-discovery-and-turn-windows`](open/261211-search-discovery-and-turn-windows.md) — Add grouped search snippets and open bounded context around a matching turn.
 <!-- WORKBOARD:OPEN:END -->

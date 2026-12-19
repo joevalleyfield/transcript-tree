@@ -17,6 +17,8 @@ Raise `transcript-tree`'s `pyproject.toml` `--cov-fail-under` threshold from the
 
 ## Scope
 
+**Cadence:** Interleave one dedicated quality/coverage-ratchet commit between every feature commit until `--cov-fail-under=100` is reached. Do not stack consecutive feature commits without an intervening quality commit that raises `--cov-fail-under` in `pyproject.toml`.
+
 Ratchet coverage upward in coherent module slices, raising `--cov-fail-under` in `pyproject.toml` alongside each slice until `100%` statement and branch coverage passes in `scripts/check`:
 
 1. `search.py` (97%), `rules.py` (94%), `models.py` (93%), `ledger.py` (93%)
