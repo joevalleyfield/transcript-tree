@@ -1,12 +1,12 @@
 # transcript-tree Workboard
 
 > **Status:** Bootstrapping unified inventory and multi-resolution refinement MVP
-> **Last Sync:** 2026-11-28
+> **Last Sync:** 2026-12-11
 
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
-- _No open tasks._
+- [`261211-search-discovery-and-turn-windows`](open/261211-search-discovery-and-turn-windows.md) — Add grouped search snippets and open bounded context around a matching turn.
 <!-- WORKBOARD:OPEN:END -->
 
 ## 2. Recent Closures
