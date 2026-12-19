@@ -72,7 +72,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_refine = sub.add_parser("refine", help="Run windowed progressive refinement")
     p_refine.add_argument("--state-root", type=Path, default=_default_state_root())
-    p_refine.add_argument("--stage", choices=["all", "turn", "session", "day", "group"], default="all")
+    p_refine.add_argument(
+        "--stage", choices=["all", "turn", "session", "day", "group"], default="all"
+    )
     p_refine.add_argument("--limit", type=int, default=None)
     p_refine.add_argument("--dry-run", action="store_true")
 

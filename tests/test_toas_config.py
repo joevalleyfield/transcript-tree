@@ -618,3 +618,76 @@ printf '## TOAS:ASSISTANT\\nSummary.\\n'
     assert len(next_calls.read_text(encoding="utf-8").splitlines()) == 1
     assert "--limit 2" in next_calls.read_text(encoding="utf-8")
     assert len(recorded_log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_toas_config_cli_main_paths(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+    from transcript_tree.toas_config import main as toas_main
+
+    missing = tmp_path / "missing.toml"
+    assert toas_main(["--config", str(missing)]) == 2
+    assert "not found" in capsys.readouterr().err
+
+    assert toas_main(["--config", str(missing), "--json"]) == 2
+    err_payload = json.loads(capsys.readouterr().out)
+    assert err_payload["status"] == "error"
+
+    cfg = tmp_path / "toas.toml"
+    cfg.write_text(
+        """
+[llm]
+target = "t1"
+
+[llm.endpoints.ep1]
+base_url = "http://127.0.0.1:8088/v1"
+default_model = "model-1"
+
+[llm.targets.t1]
+endpoint = "ep1"
+model = "model-1"
+""",
+        encoding="utf-8",
+    )
+
+    class _DownOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
+            raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _DownOpener())
+    assert toas_main(["--config", str(cfg), "--targets", "t1"]) == 1
+    assert "t1" in capsys.readouterr().err
+
+    assert toas_main(["--config", str(cfg), "--targets", "t1", "--json"]) == 0
+    down_payload = json.loads(capsys.readouterr().out)
+    assert down_payload["status"] == "none_up"
+
+    class _UpOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
+            return _FakeResponse(
+                200,
+                json.dumps({"object": "list", "data": [{"id": "model-1"}]}).encode("utf-8"),
+            )
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _UpOpener())
+    eff = tmp_path / "effective.toml"
+    assert (
+        toas_main(
+            [
+                "--config",
+                str(cfg),
+                "--targets",
+                "t1",
+                "--write-effective-config",
+                str(eff),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["status"] == "ok"
+    assert ok_payload["target"]["target_id"] == "t1"
+    assert eff.is_file()
+
+    assert toas_main(["--config", str(cfg)]) == 0
+    plain_payload = json.loads(capsys.readouterr().out)
+    assert plain_payload["target_id"] == "t1"

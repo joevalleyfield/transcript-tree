@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from transcript_tree.models import SessionRecord, SummaryNode, TurnRecord, period_key, stable_hash
 
@@ -210,7 +210,7 @@ class InventoryLedger:
         return [TurnRecord.from_dict(item) for item in json.loads(path.read_text("utf-8"))]
 
     #: Maps canonical resolution to legacy directory names for fallback reads.
-    _LEGACY_NODE_DIRS: dict[str, str] = {"day": "group"}
+    _LEGACY_NODE_DIRS: ClassVar[dict[str, str]] = {"day": "group"}
 
     def save_node(self, node: SummaryNode) -> None:
         target_dir = self.nodes_dir / node.resolution
@@ -223,10 +223,10 @@ class InventoryLedger:
         legacy_dir = self._LEGACY_NODE_DIRS.get(canonical, "")
         candidates: list[tuple[str, str]] = [(canonical, node_id)]
         if canonical == "day" and node_id.startswith("group:"):
-            candidates[0] = ("day", f"day:{node_id[len('group:'):]}")
+            candidates[0] = ("day", f"day:{node_id[len('group:') :]}")
         if legacy_dir:
             legacy_id = (
-                f"group:{node_id[len('day:'):]}"
+                f"group:{node_id[len('day:') :]}"
                 if canonical == "day" and node_id.startswith("day:")
                 else node_id
             )
@@ -339,9 +339,7 @@ class InventoryLedger:
             },
         }
 
-    def _pending_period_counts(
-        self, day_nodes: list[SummaryNode], period: str
-    ) -> tuple[int, int]:
+    def _pending_period_counts(self, day_nodes: list[SummaryNode], period: str) -> tuple[int, int]:
         buckets: dict[str, list[SummaryNode]] = {}
         for node in day_nodes:
             key = period_key(node.target_id, period)

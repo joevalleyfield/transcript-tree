@@ -1157,6 +1157,63 @@ def test_legacy_group_nodes_and_watermarks_compat(tmp_path: Path, capsys) -> Non
     assert len(shown_group) == 1
     assert shown_group[0]["node_id"] == "group:2026-01-15"
 
+    # load_node falls back to legacy nodes/group/ with day: <-> group: prefix mapping
+    loaded_by_day = ledger.load_node("day", "day:2026-01-15")
+    assert loaded_by_day is not None
+    assert loaded_by_day.node_id == "group:2026-01-15"
+    loaded_by_group = ledger.load_node("group", "group:2026-01-15")
+    assert loaded_by_group is not None
+    assert loaded_by_group.node_id == "group:2026-01-15"
+    assert ledger.load_node("day", "day:2099-01-01") is None
+
+    # Pre-existing search.sqlite with legacy resolution='group' rows matches day and group queries
+    import sqlite3
+
+    from transcript_tree.search import search_nodes
+
+    db_path = state / "search.sqlite"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE nodes_fts USING fts5(
+                node_id UNINDEXED,
+                resolution,
+                target_id,
+                source_kind,
+                source_timestamp,
+                user_text,
+                text,
+                tokenize = 'porter unicode61'
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO nodes_fts VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "group:2026-01-15",
+                "group",
+                "2026-01-15",
+                "group",
+                "2026-01-15",
+                "",
+                "Preexisting indexed legacy summary for alpha project.",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    pre_day = search_nodes(ledger, "alpha", resolution="day")
+    assert len(pre_day) == 1
+    assert pre_day[0]["node_id"] == "group:2026-01-15"
+    pre_group = search_nodes(ledger, "alpha", resolution="group")
+    assert len(pre_group) == 1
+    assert pre_group[0]["node_id"] == "group:2026-01-15"
+
+    # Remove pre-existing DB so CLI search rebuilds canonical index
+    db_path.unlink()
+
     # search --resolution day and --resolution group both find legacy node
     assert (
         main(["search", "--state-root", str(state), "--resolution", "day", "alpha", "--json"]) == 0
@@ -1166,7 +1223,8 @@ def test_legacy_group_nodes_and_watermarks_compat(tmp_path: Path, capsys) -> Non
     assert hits_day[0]["resolution"] == "day"
 
     assert (
-        main(["search", "--state-root", str(state), "--resolution", "group", "alpha", "--json"]) == 0
+        main(["search", "--state-root", str(state), "--resolution", "group", "alpha", "--json"])
+        == 0
     )
     hits_group = json.loads(capsys.readouterr().out)
     assert len(hits_group) == 1
@@ -1178,22 +1236,32 @@ def test_legacy_group_nodes_and_watermarks_compat(tmp_path: Path, capsys) -> Non
     assert w_week["target_id"] == "2026-W03"
     assert len(w_week["payload"]) == 1
 
-    # Re-distilling the same date writes canonical day: node; load_nodes deduplicates by target_id
-    day_node = SummaryNode(
-        node_id="day:2026-01-15",
-        resolution="day",
+    # Direct record_node(resolution="group") writes canonical day: node and advances day_watermarks
+    from transcript_tree.refinement import record_node
+
+    recorded = record_node(
+        ledger,
+        resolution="group",  # type: ignore[arg-type]
         target_id="2026-01-15",
         start_turn=0,
         end_turn=4,
         text="Canonical day summary for alpha project.",
         source_hashes=("def456",),
-        created_at="2026-01-16T00:00:00Z",
-        source_timestamp="2026-01-15",
     )
-    ledger.save_node(day_node)
+    assert recorded.node_id == "day:2026-01-15"
+    assert recorded.resolution == "day"
+    assert ledger.day_watermarks()["2026-01-15"] == "def456"
+
+    # Both load_nodes("day") and load_nodes("group") prefer canonical nodes/day/ over legacy
     loaded = ledger.load_nodes("day")
     assert len(loaded) == 1
     assert loaded[0].node_id == "day:2026-01-15"
+    loaded_legacy_call = ledger.load_nodes("group")
+    assert len(loaded_legacy_call) == 1
+    assert loaded_legacy_call[0].node_id == "day:2026-01-15"
+    canonical_via_group_id = ledger.load_node("group", "group:2026-01-15")
+    assert canonical_via_group_id is not None
+    assert canonical_via_group_id.node_id == "day:2026-01-15"
 
     # reset-watermarks removes both nodes/day/ and legacy nodes/group/
     assert main(["reset-watermarks", "--state-root", str(state), "--all"]) == 0

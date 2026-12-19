@@ -16,6 +16,7 @@ transcript-tree = "transcript_tree.cli:main"
 [dependency-groups]
 dev = [
   "pytest>=8.0",
+  "pytest-cov>=6.0",
   "ruff>=0.6",
 ]
 
@@ -23,7 +24,24 @@ dev = [
 packages = ["src/transcript_tree"]
 
 [tool.pytest.ini_options]
+addopts = [
+  "--strict-config",
+  "--strict-markers",
+  "--cov=transcript_tree",
+  "--cov-report=term-missing:skip-covered",
+  "--cov-fail-under=75",
+]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["transcript_tree"]
+
+[tool.coverage.report]
+exclude_also = [
+  "if __name__ == .__main__.:",
+  "if TYPE_CHECKING:",
+]
 
 [tool.ruff]
 line-length = 100

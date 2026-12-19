@@ -13,6 +13,7 @@ Resolution = Literal["turn", "session", "day", "weekly", "monthly"]
 #: Backward-compatible alias map: legacy name → canonical name.
 _RESOLUTION_ALIASES: dict[str, Resolution] = {"group": "day"}
 
+
 def normalize_resolution(name: str) -> Resolution:
     """Map a legacy resolution name (e.g. ``group``) to its canonical form."""
     return _RESOLUTION_ALIASES.get(name, name)  # type: ignore[return-value]

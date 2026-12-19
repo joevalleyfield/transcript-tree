@@ -25,3 +25,11 @@ This project uses Git+jj colocation. Prefer `jj` for repository operations
   cloud-synced source repositories.
 - Keep discovery/watermarking deterministic and testable without network/LLM
   calls; treat model-backed summarization as a pluggable backend.
+
+## Verification
+
+Before any code commit, run `scripts/check`. It is the repository-local quality
+gate and must pass Ruff formatting, Ruff lint, the full pytest suite with the
+statement-and-branch coverage requirement configured in `pyproject.toml`, and
+`uv build`. Documentation and task-only commits may use narrower checks when no
+source or test files are changed.

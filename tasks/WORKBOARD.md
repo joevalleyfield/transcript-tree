@@ -6,6 +6,7 @@
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
+- [`261219-coverage-ratchet-to-100`](open/261219-coverage-ratchet-to-100.md) — Ratchet statement and branch coverage from the initial `75%` floor to `100%` module by module.
 - [`261219-configurable-day-boundaries`](open/261219-configurable-day-boundaries.md) — Replace hardcoded UTC midnight `group_key` slicing with configurable local timezone and day-rollover boundaries.
 - [`261211-search-discovery-and-turn-windows`](open/261211-search-discovery-and-turn-windows.md) — Add grouped search snippets and open bounded context around a matching turn.
 <!-- WORKBOARD:OPEN:END -->
@@ -13,6 +14,7 @@
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261219-quality-gate-and-coverage-floor` — Adopted `scripts/check` (`ruff format --check`, `ruff check`, `pytest` with branch coverage, `uv build`), `pytest-cov` (`--cov-fail-under=75` ratchet floor), `AGENTS.md` verification gate, Ruff fixes (`RUF012` + formatting), and `day`/`group` + `toas_config` regression tests; verified `./scripts/check` passes (`34 passed`, `75.51%` coverage).
 - `261219-day-resolution-naming` — Exposed `day` as the primary resolution name across CLI, `models.py`, `ledger.py`, `refinement.py`, `search.py`, `scripts/distill-toas`, and docs with backward compatibility for legacy `group:` nodes, `group_watermarks`, and `--resolution group` / `--stage group`; fixed search resolution normalization, `load_nodes` target-id deduplication, and `reset-watermarks` legacy cleanup; verified 33/33 tests pass.
 - `261208-catchup-reindex-and-rollups` — Updated `scripts/run-catchup.sh` to run `--stage weekly` and `--stage monthly` rollups after `auto` distillation and rebuild `search.sqlite` via `transcript-tree reindex`; verified `2,994` session nodes indexed.
 - `261206-neighboring-context-for-turn-0` — Added `group_key` and `source_kind` to `turn` windows and seeded `turn 0` `context` from the most recent neighboring `session` (or `group`) summary in the same `group_key`.
