@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from hashlib import sha256
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 Resolution = Literal["turn", "session", "day", "weekly", "monthly"]
 
@@ -38,6 +39,60 @@ def period_key(day_str: str, period: str) -> str:
         except ValueError:
             return ""
     return ""
+
+
+@dataclass(frozen=True)
+class DayBoundaryConfig:
+    """Configuration for mapping UTC session timestamps to local working days."""
+
+    timezone: str | None = None
+    rollover_hour: int = 0
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.rollover_hour <= 23:
+            raise ValueError(f"rollover_hour must be between 0 and 23, got {self.rollover_hour}")
+        if self.timezone and self.timezone != "local":
+            ZoneInfo(self.timezone)
+
+    def resolve_tzinfo(self) -> tzinfo:
+        if not self.timezone or self.timezone == "local":
+            return datetime.now().astimezone().tzinfo or timezone.utc
+        return ZoneInfo(self.timezone)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"timezone": self.timezone, "rollover_hour": self.rollover_hour}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DayBoundaryConfig:
+        raw_tz = data.get("timezone")
+        tz_name = str(raw_tz) if raw_tz is not None and str(raw_tz).strip() else None
+        return cls(
+            timezone=tz_name,
+            rollover_hour=int(data.get("rollover_hour", 0)),
+        )
+
+
+def day_key_for_timestamp(
+    timestamp: str,
+    *,
+    config: DayBoundaryConfig | None = None,
+) -> str:
+    """Map an ISO-8601 timestamp to a YYYY-MM-DD day key using local tz and rollover hour."""
+    raw = timestamp.strip()
+    if not raw:
+        return "unknown-date"
+    cfg = config or DayBoundaryConfig()
+    normalized = f"{raw[:-1]}+00:00" if raw.endswith("Z") else raw
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return raw[:10] if len(raw) >= 10 else "unknown-date"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local_dt = dt.astimezone(cfg.resolve_tzinfo())
+    if cfg.rollover_hour:
+        local_dt -= timedelta(hours=cfg.rollover_hour)
+    return local_dt.date().isoformat()
 
 
 @dataclass(frozen=True)

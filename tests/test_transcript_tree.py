@@ -1268,3 +1268,108 @@ def test_legacy_group_nodes_and_watermarks_compat(tmp_path: Path, capsys) -> Non
     capsys.readouterr()
     assert ledger.load_nodes("day") == []
     assert list(legacy_dir.glob("*.json")) == []
+
+
+def test_configurable_day_boundaries_and_rebucketing(tmp_path: Path, capsys) -> None:
+    from transcript_tree.models import (
+        DayBoundaryConfig,
+        SessionRecord,
+        TurnRecord,
+        day_key_for_timestamp,
+    )
+
+    ny_midnight = DayBoundaryConfig(timezone="America/New_York", rollover_hour=0)
+    ny_rollover = DayBoundaryConfig(timezone="America/New_York", rollover_hour=4)
+
+    # Evening EST session (2026-12-19T02:57:54Z == 2026-12-18 21:57 EST)
+    assert day_key_for_timestamp("2026-12-19T02:57:54Z", config=ny_midnight) == "2026-12-18"
+    # Late-night EST session (2026-12-19T06:30:00Z == 2026-12-19 01:30 EST)
+    assert day_key_for_timestamp("2026-12-19T06:30:00Z", config=ny_midnight) == "2026-12-19"
+    assert day_key_for_timestamp("2026-12-19T06:30:00Z", config=ny_rollover) == "2026-12-18"
+    # Morning EST session (2026-12-19T10:30:00Z == 2026-12-19 05:30 EST)
+    assert day_key_for_timestamp("2026-12-19T10:30:00Z", config=ny_rollover) == "2026-12-19"
+    # Edge cases
+    assert day_key_for_timestamp("", config=ny_midnight) == "unknown-date"
+    assert day_key_for_timestamp("not-a-timestamp", config=ny_midnight) == "not-a-time"
+    try:
+        DayBoundaryConfig(rollover_hour=24)
+        raise AssertionError("Expected ValueError for rollover_hour=24")
+    except ValueError:
+        pass
+
+    state = tmp_path / "state"
+    assert main(["init", "--state-root", str(state)]) == 0
+    capsys.readouterr()
+
+    ledger = InventoryLedger(state)
+    session = SessionRecord(
+        session_id="codex:evening-est",
+        source_kind="codex",
+        source_path="/tmp/evening.jsonl",
+        group_key="2026-12-19",  # stale UTC bucket
+        updated_at="2026-12-19T02:57:54Z",
+        turn_count=1,
+        content_hash="h1",
+    )
+    turn = TurnRecord(
+        turn_index=0,
+        created_at="2026-12-19T02:57:54Z",
+        user_text="Evening work",
+        assistant_text="Done",
+    )
+    ledger.record_scan([session], {"codex:evening-est": [turn]})
+    refiner = ProgressiveRefiner(ledger, ExtractiveSummarizer())
+    assert refiner.step_turns() == 1
+    assert refiner.step_sessions() == 1
+
+    # Explicitly configure UTC first and distill the day rollup
+    assert (
+        main(
+            [
+                "day-boundary",
+                "set",
+                "--state-root",
+                str(state),
+                "--timezone",
+                "UTC",
+                "--rollover-hour",
+                "0",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert refiner.step_days() == 1
+    assert ledger.load_node("day", "day:2026-12-19") is not None
+
+    # Switch to America/New_York with 04:00 rollover via CLI
+    assert (
+        main(
+            [
+                "day-boundary",
+                "set",
+                "--state-root",
+                str(state),
+                "--timezone",
+                "America/New_York",
+                "--rollover-hour",
+                "4",
+            ]
+        )
+        == 0
+    )
+    set_out = json.loads(capsys.readouterr().out)
+    assert set_out == {"timezone": "America/New_York", "rollover_hour": 4}
+
+    assert main(["day-boundary", "show", "--state-root", str(state)]) == 0
+    assert json.loads(capsys.readouterr().out) == set_out
+
+    # Changing day boundary must NOT re-queue turn or session nodes
+    pending = ledger.pending_work()
+    assert pending["pending_turns"] == []
+    assert pending["pending_sessions"] == []
+    assert pending["pending_days"] == ["2026-12-18"]
+
+    # Refiner produces the new local day rollup
+    assert refiner.step_days() == 1
+    assert ledger.load_node("day", "day:2026-12-18") is not None

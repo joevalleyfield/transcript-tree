@@ -199,13 +199,16 @@ class ProgressiveRefiner:
         session_nodes = {n.target_id: n for n in self.ledger.load_nodes("session")}
         prior_days = {n.target_id: n for n in self.ledger.load_nodes("day")}
 
+        day_cfg = self.ledger.day_boundary_config()
         by_day: dict[str, list[SummaryNode]] = {}
         for entry in entries.values():
             if entry.session.session_kind != "work":
                 continue
             node = session_nodes.get(entry.session.session_id)
             if node is not None:
-                by_day.setdefault(entry.session.group_key, []).append(node)
+                by_day.setdefault(self.ledger.session_day_key(entry.session, day_cfg), []).append(
+                    node
+                )
 
         for day_key in pending_days:
             if limit is not None and processed >= limit:
@@ -252,12 +255,13 @@ def next_windows(
 
     if stage in ("auto", "turn") and pending["pending_turns"]:
         windows: list[dict[str, Any]] = []
+        day_cfg = ledger.day_boundary_config()
         session_nodes_cache: list[SummaryNode] | None = None
         day_nodes_cache: dict[str, SummaryNode] | None = None
         for item in pending["pending_turns"]:
             sid = item["session_id"]
             entry = entries.get(sid)
-            group_key = entry.session.group_key if entry is not None else ""
+            group_key = ledger.session_day_key(entry.session, day_cfg) if entry is not None else ""
             source_kind = entry.session.source_kind if entry is not None else ""
             turns = ledger.load_turns(sid)
             turn_idx = item["from_turn"]
@@ -275,7 +279,7 @@ def next_windows(
                     for n in session_nodes_cache
                     if n.target_id != sid
                     and n.target_id in entries
-                    and entries[n.target_id].session.group_key == group_key
+                    and ledger.session_day_key(entries[n.target_id].session, day_cfg) == group_key
                 ]
                 if neighbor_sessions:
                     neighbor_sessions.sort(
@@ -376,13 +380,14 @@ def _next_non_turn_window(
         }
 
     if stage in ("auto", "group", "day") and pending["pending_days"]:
+        day_cfg = ledger.day_boundary_config()
         day_key = pending["pending_days"][0]
         session_nodes = [
             n
             for n in ledger.load_nodes("session")
             if n.target_id in entries
             and entries[n.target_id].session.session_kind == "work"
-            and entries[n.target_id].session.group_key == day_key
+            and ledger.session_day_key(entries[n.target_id].session, day_cfg) == day_key
         ]
         digest = stable_hash(
             [n.source_hashes for n in session_nodes] + [n.end_turn for n in session_nodes]
@@ -464,10 +469,11 @@ def record_node(
     elif resolution == "session" and target_id in entries:
         source_timestamp = entries[target_id].session.updated_at
     elif resolution in ("day", "group"):
+        day_cfg = ledger.day_boundary_config()
         day_sessions = [
             e.session.updated_at
             for e in entries.values()
-            if e.session.group_key == target_id and e.session.updated_at
+            if ledger.session_day_key(e.session, day_cfg) == target_id and e.session.updated_at
         ]
         source_timestamp = max(day_sessions) if day_sessions else target_id
     elif resolution in ("weekly", "monthly"):

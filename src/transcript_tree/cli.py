@@ -17,7 +17,7 @@ from transcript_tree.adapters import (
     discover_toas_sessions,
 )
 from transcript_tree.ledger import InventoryLedger
-from transcript_tree.models import normalize_resolution
+from transcript_tree.models import DayBoundaryConfig, normalize_resolution
 from transcript_tree.refinement import (
     ExtractiveSummarizer,
     ProgressiveRefiner,
@@ -155,6 +155,27 @@ def _build_parser() -> argparse.ArgumentParser:
         "apply", help="Retroactively reclassify existing turn nodes using active rules"
     )
     p_rapply.add_argument("--state-root", type=Path, default=_default_state_root())
+
+    p_db = sub.add_parser(
+        "day-boundary",
+        help="Show or configure timezone and rollover hour for daily rollups",
+    )
+    db_sub = p_db.add_subparsers(dest="day_boundary_command", required=True)
+    p_db_show = db_sub.add_parser("show", help="Show active day-boundary configuration")
+    p_db_show.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_db_set = db_sub.add_parser("set", help="Set day-boundary configuration")
+    p_db_set.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_db_set.add_argument(
+        "--timezone",
+        default=None,
+        help="IANA timezone name (e.g. America/New_York) or 'local' for host timezone",
+    )
+    p_db_set.add_argument(
+        "--rollover-hour",
+        type=int,
+        default=None,
+        help="Local hour (0-23) when a new working day starts",
+    )
 
     p_reset = sub.add_parser(
         "reset-watermarks",
@@ -418,6 +439,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.rules_command == "apply":
             result = apply_rules_to_ledger(ledger)
             print(json.dumps(result, indent=2))
+            return 0
+
+    if args.command == "day-boundary":
+        if args.day_boundary_command == "show":
+            print(json.dumps(ledger.day_boundary_config().to_dict(), indent=2))
+            return 0
+        if args.day_boundary_command == "set":
+            current = ledger.day_boundary_config()
+            tz = args.timezone if args.timezone is not None else current.timezone
+            rollover = (
+                args.rollover_hour if args.rollover_hour is not None else current.rollover_hour
+            )
+            cfg = DayBoundaryConfig(timezone=tz, rollover_hour=rollover)
+            ledger.set_day_boundary_config(cfg)
+            print(json.dumps(cfg.to_dict(), indent=2))
             return 0
 
     return 2

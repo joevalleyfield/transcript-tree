@@ -11,7 +11,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from transcript_tree.models import SessionRecord, SummaryNode, TurnRecord, period_key, stable_hash
+from transcript_tree.models import (
+    DayBoundaryConfig,
+    SessionRecord,
+    SummaryNode,
+    TurnRecord,
+    day_key_for_timestamp,
+    period_key,
+    stable_hash,
+)
 
 
 @dataclass
@@ -113,6 +121,32 @@ class InventoryLedger:
 
     # Keep old name as a compatibility shim.
     set_group_watermark = set_day_watermark
+
+    def day_boundary_config(self) -> DayBoundaryConfig:
+        """Return configured day-boundary settings from inventory.json."""
+        raw = self._read_inventory()
+        data = raw.get("day_boundary")
+        if isinstance(data, dict):
+            return DayBoundaryConfig.from_dict(data)
+        return DayBoundaryConfig()
+
+    def set_day_boundary_config(self, config: DayBoundaryConfig) -> None:
+        """Persist day-boundary settings without invalidating turn or session nodes."""
+        with self._locked():
+            raw = self._read_inventory()
+            raw["day_boundary"] = config.to_dict()
+            self._write_inventory(raw)
+
+    def session_day_key(
+        self,
+        session: SessionRecord,
+        config: DayBoundaryConfig | None = None,
+    ) -> str:
+        """Compute a session's YYYY-MM-DD day key using configured day boundaries."""
+        if not session.updated_at:
+            return session.group_key or "unknown-date"
+        cfg = config if config is not None else self.day_boundary_config()
+        return day_key_for_timestamp(session.updated_at, config=cfg)
 
     def period_watermarks(self, period: str) -> dict[str, str]:
         return dict(self._read_inventory().get(f"{period}_watermarks", {}))
@@ -258,6 +292,7 @@ class InventoryLedger:
 
     def pending_work(self) -> dict[str, Any]:
         entries = self.entries()
+        day_cfg = self.day_boundary_config()
         pending_turns: list[dict[str, Any]] = []
         pending_sessions: list[str] = []
         sessions_by_day: dict[str, list[WatermarkEntry]] = {}
@@ -266,7 +301,8 @@ class InventoryLedger:
             entry = entries[sid]
             if entry.session.session_kind != "work":
                 continue
-            sessions_by_day.setdefault(entry.session.group_key, []).append(entry)
+            day_key = self.session_day_key(entry.session, day_cfg)
+            sessions_by_day.setdefault(day_key, []).append(entry)
             if entry.summarized_turn_count < entry.session.turn_count:
                 pending_turns.append(
                     {

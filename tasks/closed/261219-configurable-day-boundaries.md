@@ -32,3 +32,16 @@ Replace the hardcoded UTC `updated_at[:10]` slice with a configurable, determini
 - `src/transcript_tree/adapters.py` (`_append_session`, lines 509–510) sets `group_key = updated_at[:10]` on UTC-formatted `turns[-1].created_at`.
 - `src/transcript_tree/ledger.py` (`pending_work`, line 234) and `src/transcript_tree/refinement.py` (`step_groups`, line 203) bucket sessions strictly by `entry.session.group_key`.
 - Nightly catch-up on 2026-12-18 EST (`2026-12-19T04:05:05Z`) produced `group:2026-12-18` ending at `22:47:02Z` while putting the 19:30–21:57 EST sessions into `group:2026-12-19`.
+
+## Decisions (2026-12-19)
+
+- Added `DayBoundaryConfig(timezone=None, rollover_hour=0)` and `day_key_for_timestamp(timestamp, config=...)` in `src/transcript_tree/models.py` (`timezone=None` or `"local"` resolves to the host local timezone; invalid rollover hours outside `0..23` or unknown IANA zone names raise `ValueError`).
+- Stored `day_boundary` in `inventory.json` and exposed `InventoryLedger.day_boundary_config()`, `set_day_boundary_config()`, and `session_day_key()` in `src/transcript_tree/ledger.py`.
+- Recomputed day keys dynamically in `pending_work()`, `ProgressiveRefiner.step_days()`, `next_windows()`, `_next_non_turn_window()`, and `record_node()` from `session.updated_at` so updating boundary settings never forces a re-scan or invalidates distilled `turn` / `session` nodes.
+- Added `transcript-tree day-boundary show|set --timezone <tz> --rollover-hour <0-23>` in `src/transcript_tree/cli.py`.
+- Left `SessionRecord.group_key` intact as the fallback when `updated_at` is empty.
+
+## Verification
+
+- Added `test_configurable_day_boundaries_and_rebucketing` in `tests/test_transcript_tree.py` covering `America/New_York` evening EST (`2026-12-19T02:57:54Z` -> `2026-12-18`), late-night rollover (`01:30` vs `05:30` with `rollover_hour=4`), edge cases, CLI `day-boundary set|show`, and re-bucketing without re-queuing `turn` or `session` nodes.
+- `./scripts/check` passed: Ruff format (`12 files already formatted`), Ruff lint (`All checks passed!`), pytest (`35 passed, 1 warning`, `76.13%` branch coverage >= `75%` floor), and `uv build`.
