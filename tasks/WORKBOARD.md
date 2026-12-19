@@ -1,11 +1,13 @@
 # transcript-tree Workboard
 
 > **Status:** Bootstrapping unified inventory and multi-resolution refinement MVP
-> **Last Sync:** 2026-12-11
+> **Last Sync:** 2026-12-19
 
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
+- [`261219-configurable-day-boundaries`](open/261219-configurable-day-boundaries.md) — Replace hardcoded UTC midnight `group_key` slicing with configurable local timezone and day-rollover boundaries.
+- [`261219-day-resolution-naming`](open/261219-day-resolution-naming.md) — Expose `day` as the primary resolution name for daily rollups with backward compatibility for existing `group:` state.
 - [`261211-search-discovery-and-turn-windows`](open/261211-search-discovery-and-turn-windows.md) — Add grouped search snippets and open bounded context around a matching turn.
 <!-- WORKBOARD:OPEN:END -->
 
