@@ -4,7 +4,7 @@ set -euo pipefail
 # Nightly catch-up runner for transcript-tree:
 # 1. `transcript-tree scan`
 # 2. `transcript-tree pending --json` gating
-# 3. `scripts/distill-toas` (unbounded) for auto (`turn`/`session`/`group`) and period (`weekly`/`monthly`) rollups
+# 3. `scripts/distill-toas` (unbounded) for auto (`turn`/`session`/`day`) and period (`weekly`/`monthly`) rollups
 # 4. `transcript-tree reindex` to keep `search.sqlite` current
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,10 +27,10 @@ p = json.load(sys.stdin)
 s = p.get("summary", {})
 turns = max(0, int(s.get("pending_turn_count", 0)))
 sessions = max(0, int(s.get("total_work_sessions", 0)) - int(s.get("done_sessions", 0)))
-groups = max(0, int(s.get("pending_group_count", 0)))
+days = max(0, int(s.get("pending_day_count", s.get("pending_group_count", 0))))
 weekly = max(0, int(s.get("pending_weekly_count", 0)))
 monthly = max(0, int(s.get("pending_monthly_count", 0)))
-print(turns + sessions + groups, weekly, monthly)
+print(turns + sessions + days, weekly, monthly)
 '
 }
 

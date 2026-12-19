@@ -92,8 +92,12 @@ def search_nodes(
     clauses = ["nodes_fts MATCH ?"]
     params: list[Any] = [query]
     if resolution:
-        clauses.append("resolution = ?")
-        params.append(resolution)
+        canonical = normalize_resolution(resolution)
+        if canonical == "day":
+            clauses.append("resolution IN ('day', 'group')")
+        else:
+            clauses.append("resolution = ?")
+            params.append(canonical)
     if source_kind:
         clauses.append("source_kind = ?")
         params.append(source_kind)

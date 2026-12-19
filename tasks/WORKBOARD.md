@@ -14,8 +14,7 @@
 
 <!-- WORKBOARD:CLOSED:START -->
 - `261219-day-resolution-naming` — Exposed `day` as the primary resolution name across CLI, `models.py`, `ledger.py`, `refinement.py`, `search.py`, `scripts/distill-toas`, and docs with backward compatibility for legacy `group:` nodes, `group_watermarks`, and `--resolution group` / `--stage group`; fixed search resolution normalization, `load_nodes` target-id deduplication, and `reset-watermarks` legacy cleanup; verified 33/33 tests pass.
-- `261208-catchup-reindex-and-rollups` — Updated `scripts/run-catchup.sh`
- to run `--stage weekly` and `--stage monthly` rollups after `auto` distillation and rebuild `search.sqlite` via `transcript-tree reindex`; verified `2,994` session nodes indexed.
+- `261208-catchup-reindex-and-rollups` — Updated `scripts/run-catchup.sh` to run `--stage weekly` and `--stage monthly` rollups after `auto` distillation and rebuild `search.sqlite` via `transcript-tree reindex`; verified `2,994` session nodes indexed.
 - `261206-neighboring-context-for-turn-0` — Added `group_key` and `source_kind` to `turn` windows and seeded `turn 0` `context` from the most recent neighboring `session` (or `group`) summary in the same `group_key`.
 - `261206-o1-turn-context-lookup` — Replaced full `load_nodes("turn")` scan in `next_windows` with O(1) `load_node("turn", f"turn:{sid}:{idx}")` lookups.
 - `261206-toas-logical-turns-and-context` — Folded `tool_result` `## TOAS:USER` blocks and `## TOAS:ASSISTANT` replies into logical turns in `parse_toas_markdown`, and kept `next_windows` to 1 turn per session per batch so running `context` stays fresh.

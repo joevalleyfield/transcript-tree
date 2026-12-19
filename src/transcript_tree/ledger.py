@@ -210,7 +210,7 @@ class InventoryLedger:
         return [TurnRecord.from_dict(item) for item in json.loads(path.read_text("utf-8"))]
 
     #: Maps canonical resolution to legacy directory names for fallback reads.
-    _LEGACY_NODE_DIRS: dict[str, str] = {"day": "group", "group": "day"}
+    _LEGACY_NODE_DIRS: dict[str, str] = {"day": "group"}
 
     def save_node(self, node: SummaryNode) -> None:
         target_dir = self.nodes_dir / node.resolution
@@ -219,19 +219,30 @@ class InventoryLedger:
         path.write_text(json.dumps(node.to_dict(), indent=2) + "\n", encoding="utf-8")
 
     def load_node(self, resolution: str, node_id: str) -> SummaryNode | None:
-        for res in (resolution, self._LEGACY_NODE_DIRS.get(resolution, "")):
-            if not res:
-                continue
-            path = self.nodes_dir / res / f"{stable_hash(node_id)}.json"
+        canonical = "day" if resolution == "group" else resolution
+        legacy_dir = self._LEGACY_NODE_DIRS.get(canonical, "")
+        candidates: list[tuple[str, str]] = [(canonical, node_id)]
+        if canonical == "day" and node_id.startswith("group:"):
+            candidates[0] = ("day", f"day:{node_id[len('group:'):]}")
+        if legacy_dir:
+            legacy_id = (
+                f"group:{node_id[len('day:'):]}"
+                if canonical == "day" and node_id.startswith("day:")
+                else node_id
+            )
+            candidates.append((legacy_dir, legacy_id))
+        for res, cand_id in candidates:
+            path = self.nodes_dir / res / f"{stable_hash(cand_id)}.json"
             if path.exists():
                 return SummaryNode.from_dict(json.loads(path.read_text("utf-8")))
         return None
 
     def load_nodes(self, resolution: str) -> list[SummaryNode]:
-        dedup_by_target = resolution in ("day", "group")
+        canonical = "day" if resolution == "group" else resolution
+        dedup_by_target = canonical == "day"
         seen_keys: set[str] = set()
         nodes: list[SummaryNode] = []
-        for res in (resolution, self._LEGACY_NODE_DIRS.get(resolution, "")):
+        for res in (canonical, self._LEGACY_NODE_DIRS.get(canonical, "")):
             if not res:
                 continue
             target_dir = self.nodes_dir / res

@@ -11,6 +11,7 @@ from transcript_tree.models import (
     SessionRecord,
     SummaryNode,
     TurnRecord,
+    normalize_resolution,
     period_key,
     stable_hash,
 )
@@ -40,9 +41,6 @@ class Summarizer(Protocol):
         session_nodes: list[SummaryNode],
         prior_day_node: SummaryNode | None,
     ) -> str: ...
-
-    # Backward-compatible alias.
-    summarize_group = summarize_day
 
 
 class ExtractiveSummarizer:
@@ -444,6 +442,7 @@ def record_node(
     source_hashes: tuple[str, ...],
 ) -> SummaryNode:
     """Persist a distilled SummaryNode and advance the corresponding watermark."""
+    resolution = normalize_resolution(resolution)
     node_id = (
         f"{resolution}:{target_id}:{start_turn}"
         if resolution == "turn"
