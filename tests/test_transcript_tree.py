@@ -1878,3 +1878,66 @@ def test_slice2_search_discovery_filters_and_cli_paths(tmp_path: Path, capsys) -
         == 0
     )
     capsys.readouterr()
+
+
+def test_slice3_toas_config_fallback_toml_parser(tmp_path: Path, monkeypatch) -> None:
+    from transcript_tree import toas_config
+
+    assert toas_config._strip_comment('a = "x#y\\"z" # trailing') == 'a = "x#y\\"z" '
+    assert toas_config._strip_comment("a = 'x#y' # trailing") == "a = 'x#y' "
+    assert toas_config._strip_comment('a = "plain"') == 'a = "plain"'
+
+    assert toas_config._split_top_level('1, "a,b\\"c", [2, 3], {k = 4}') == [
+        "1",
+        '"a,b\\"c"',
+        "[2, 3]",
+        "{k = 4}",
+    ]
+    assert toas_config._split_key_path("a.\"b.c\".'d'") == ["a", "b.c", "d"]
+
+    assert toas_config._parse_toml_value("") == ""
+    assert toas_config._parse_toml_value('"hi\\n"') == "hi\n"
+    assert toas_config._parse_toml_value("'raw\\n'") == "raw\\n"
+    assert toas_config._parse_toml_value("true") is True
+    assert toas_config._parse_toml_value("false") is False
+    assert toas_config._parse_toml_value("[]") == []
+    assert toas_config._parse_toml_value("{}") == {}
+    assert toas_config._parse_toml_value("[1, 2.5, bare]") == [1, 2.5, "bare"]
+    assert toas_config._parse_toml_value('{nested.k = "v"}') == {"nested": {"k": "v"}}
+
+    assert toas_config._split_kv('k."x=y" = "a=b\\"c"') == ('k."x=y"', '"a=b\\"c"')
+    with pytest.raises(ValueError):
+        toas_config._split_kv("not a kv line")
+
+    assert toas_config._bracket_balance('["a\\",b", {c = 1}]') == (0, 0)
+    assert toas_config._bracket_balance("[1, {a = 2") == (1, 1)
+
+    sample = """
+    # top comment
+    title = "demo"
+
+    [section.sub]
+    enabled = true
+    items = [
+        "one",
+        "two",
+    ]
+    inline = { a = 1, b = false }
+
+    [[targets]]
+    id = "t1"
+
+    [[targets]]
+    id = "t2"
+    """
+    parsed = toas_config._fallback_parse_toml(sample)
+    assert parsed["title"] == "demo"
+    assert parsed["section"]["sub"]["enabled"] is True
+    assert parsed["section"]["sub"]["items"] == ["one", "two"]
+    assert parsed["section"]["sub"]["inline"] == {"a": 1, "b": False}
+    assert parsed["targets"] == [{"id": "t1"}, {"id": "t2"}]
+
+    cfg_path = tmp_path / "sample.toml"
+    cfg_path.write_text(sample, encoding="utf-8")
+    monkeypatch.setattr(toas_config, "tomllib", None)
+    assert toas_config.load_toml_file(cfg_path) == parsed
