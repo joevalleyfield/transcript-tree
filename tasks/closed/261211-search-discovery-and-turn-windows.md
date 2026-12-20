@@ -32,3 +32,9 @@ Add an opt-in discovery view with a bounded match snippet and one representative
 - `src/transcript_tree/search.py` ranks individual indexed nodes and applies the limit to those rows.
 - `src/transcript_tree/cli.py` exposes the search result and whole-target `show` paths.
 - `InventoryLedger.load_node` already supports direct node lookup. The turn context lookup task documents the existing ID convention.
+
+## Closure Decisions & Verification
+
+- **Schema & discovery API (`search.py`)**: Added unindexed `start_turn` and `end_turn` columns to `nodes_fts` so discovery hits carry turn ranges without extra node reads. Added `discover_nodes()` which uses SQLite FTS5 `snippet()` on `user_text` and `text`, groups by `target_id` to emit one representative hit per target, reports `match_field` (`user_text` or `text`), and applies `limit` after grouping.
+- **CLI surface (`cli.py`)**: Added opt-in `--discover` and `--snippet-tokens` (default `16`) to `transcript-tree search` while preserving existing `search` JSON/text output. Added `--node-id` and `--window` (default `0`) to `transcript-tree show`; on `turn` nodes with `--window > 0`, returns the anchor and up to `N` neighboring distilled turns from the same target in chronological order, and exits `1` with an actionable stderr diagnostic (referencing `reindex`) when an anchor is missing or stale.
+- **Verification**: `./scripts/check` passed — Ruff format (`12 files already formatted`), Ruff lint (`All checks passed!`), pytest (`37 passed, 1 warning`, `77.22%` total coverage >= `77%` floor), and `uv build` succeeded.

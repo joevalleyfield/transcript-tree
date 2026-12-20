@@ -1524,3 +1524,148 @@ def test_slice1_search_rules_models_and_ledger_edge_cases(tmp_path: Path) -> Non
     tmp_db.write_bytes(b"stale")
     rebuild_search_index(ledger)
     assert not tmp_db.exists()
+
+
+def test_search_discovery_and_turn_windows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify grouped discovery snippets and bounded turn-window lookup via CLI."""
+    from transcript_tree.models import SessionRecord, TurnRecord
+    from transcript_tree.search import rebuild_search_index
+
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    ledger.init()
+
+    s1 = SessionRecord(
+        session_id="codex:s1",
+        source_kind="codex",
+        source_path="/tmp/s1.jsonl",
+        group_key="2026-12-19",
+        updated_at="2026-12-19T10:02:00Z",
+        turn_count=3,
+        content_hash="s1h",
+    )
+    t1_0 = TurnRecord(
+        turn_index=0,
+        created_at="2026-12-19T10:00:00Z",
+        user_text="Opening question",
+        assistant_text="Background context",
+    )
+    t1_1 = TurnRecord(
+        turn_index=1,
+        created_at="2026-12-19T10:01:00Z",
+        user_text="Why do we hit a timeout here?",
+        assistant_text="Investigating timeout behavior",
+    )
+    t1_2 = TurnRecord(
+        turn_index=2,
+        created_at="2026-12-19T10:02:00Z",
+        user_text="Confirm the timeout fix",
+        assistant_text="Raised timeout limit and verified retry loop",
+    )
+
+    s2 = SessionRecord(
+        session_id="claude:s2",
+        source_kind="claude",
+        source_path="/tmp/s2.jsonl",
+        group_key="2026-12-19",
+        updated_at="2026-12-19T11:00:00Z",
+        turn_count=1,
+        content_hash="s2h",
+    )
+    t2_0 = TurnRecord(
+        turn_index=0,
+        created_at="2026-12-19T11:00:00Z",
+        user_text="Document the timeout configuration option",
+        assistant_text="Added timeout docs",
+    )
+
+    ledger.record_scan([s1, s2], {"codex:s1": [t1_0, t1_1, t1_2], "claude:s2": [t2_0]})
+    refiner = ProgressiveRefiner(ledger, ExtractiveSummarizer())
+    assert refiner.step_turns() == 4
+    rebuild_search_index(ledger)
+
+    # Discovery with limit=2 groups multiple hits in codex:s1 and still returns claude:s2
+    assert (
+        main(
+            [
+                "search",
+                "timeout",
+                "--state-root",
+                str(state),
+                "--discover",
+                "--limit",
+                "2",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    disc_hits = json.loads(capsys.readouterr().out)
+    assert len(disc_hits) == 2
+    assert {h["target_id"] for h in disc_hits} == {"codex:s1", "claude:s2"}
+    for h in disc_hits:
+        assert h["node_id"]
+        assert h["resolution"] == "turn"
+        assert h["match_field"] in ("user_text", "text")
+        assert h["snippet"]
+        assert isinstance(h["start_turn"], int)
+        assert isinstance(h["end_turn"], int)
+
+    # Text output mode for --discover
+    assert (
+        main(["search", "timeout", "--state-root", str(state), "--discover", "--limit", "2"]) == 0
+    )
+    disc_text = capsys.readouterr().out
+    assert "node=" in disc_text
+    assert "turns " in disc_text
+
+    # Existing search --json format remains unchanged
+    assert main(["search", "timeout", "--state-root", str(state), "--json"]) == 0
+    raw_hits = json.loads(capsys.readouterr().out)
+    assert len(raw_hits) >= 3
+    assert "text" in raw_hits[0] and "user_text" in raw_hits[0]
+
+    # Open turn hit with --window 1 returns anchor and next-turn fix in chronological order
+    s1_hit = next(h for h in disc_hits if h["target_id"] == "codex:s1")
+    assert (
+        main(
+            [
+                "show",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "turn",
+                "--node-id",
+                s1_hit["node_id"],
+                "--window",
+                "1",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    window_nodes = json.loads(capsys.readouterr().out)
+    assert [n["start_turn"] for n in window_nodes] == sorted(n["start_turn"] for n in window_nodes)
+    assert s1_hit["node_id"] in {n["node_id"] for n in window_nodes}
+    assert any("Confirm the timeout fix" in n["text"] for n in window_nodes)
+
+    # Stale or unknown node ID emits actionable diagnostic to stderr and returns exit code 1
+    assert (
+        main(
+            [
+                "show",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "turn",
+                "--node-id",
+                "turn:missing:99",
+            ]
+        )
+        == 1
+    )
+    err = capsys.readouterr().err
+    assert "Node not found: turn:missing:99" in err
+    assert "reindex" in err

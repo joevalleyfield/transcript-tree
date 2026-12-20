@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from transcript_tree.refinement import (
     record_node,
 )
 from transcript_tree.rules import NoiseRule, add_rule, load_rules
-from transcript_tree.search import rebuild_search_index, search_nodes
+from transcript_tree.search import discover_nodes, rebuild_search_index, search_nodes
 
 
 def _default_state_root() -> Path:
@@ -111,6 +112,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default="day",
     )
     p_show.add_argument("--target-id", default=None)
+    p_show.add_argument(
+        "--node-id",
+        default=None,
+        help="Open a specific distilled node by ID",
+    )
+    p_show.add_argument(
+        "--window",
+        type=int,
+        default=0,
+        help="With --node-id on turn nodes, include up to N neighboring turns on each side",
+    )
     p_show.add_argument("--json", action="store_true")
 
     p_reindex = sub.add_parser("reindex", help="Rebuild the derived SQLite FTS5 search index")
@@ -128,6 +140,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--since", default=None, help="Filter source_timestamp >= YYYY-MM-DD")
     p_search.add_argument("--until", default=None, help="Filter source_timestamp <= YYYY-MM-DD")
     p_search.add_argument("--limit", type=int, default=20)
+    p_search.add_argument(
+        "--discover",
+        action="store_true",
+        help="Group results to one representative hit per target with a bounded snippet",
+    )
+    p_search.add_argument(
+        "--snippet-tokens",
+        type=int,
+        default=16,
+        help="Approximate token count for --discover match snippets",
+    )
     p_search.add_argument("--json", action="store_true")
 
     p_rules = sub.add_parser("rules", help="Manage declarative noise/tim-text rules")
@@ -360,9 +383,36 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "show":
         res = normalize_resolution(args.resolution)
-        nodes = ledger.load_nodes(res)
-        if args.target_id:
-            nodes = [n for n in nodes if n.target_id == args.target_id]
+        if args.node_id:
+            anchor = ledger.load_node(res, args.node_id)
+            if anchor is None:
+                print(
+                    f"Node not found: {args.node_id} (resolution={res}). "
+                    "Run `transcript-tree reindex` if this came from a stale search index.",
+                    file=sys.stderr,
+                )
+                return 1
+            if res == "turn" and args.window > 0:
+                target_nodes = sorted(
+                    (n for n in ledger.load_nodes("turn") if n.target_id == anchor.target_id),
+                    key=lambda n: (n.start_turn, n.end_turn, n.node_id),
+                )
+                idx = next(
+                    (i for i, n in enumerate(target_nodes) if n.node_id == anchor.node_id),
+                    None,
+                )
+                if idx is None:
+                    nodes = [anchor]
+                else:
+                    lo = max(0, idx - args.window)
+                    hi = min(len(target_nodes), idx + args.window + 1)
+                    nodes = target_nodes[lo:hi]
+            else:
+                nodes = [anchor]
+        else:
+            nodes = ledger.load_nodes(res)
+            if args.target_id:
+                nodes = [n for n in nodes if n.target_id == args.target_id]
         if args.json:
             print(json.dumps([n.to_dict() for n in nodes], indent=2))
         elif not nodes:
@@ -393,10 +443,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "search":
+        resolved_res = normalize_resolution(args.resolution) if args.resolution else None
+        if args.discover:
+            hits = discover_nodes(
+                ledger,
+                args.query,
+                resolution=resolved_res,
+                source_kind=args.source_kind,
+                since=args.since,
+                until=args.until,
+                limit=args.limit,
+                snippet_tokens=args.snippet_tokens,
+            )
+            if args.json:
+                print(json.dumps(hits, indent=2))
+            elif not hits:
+                print("No matching distilled nodes.")
+            else:
+                for hit in hits:
+                    ts = hit["source_timestamp"] or "unknown-time"
+                    print(
+                        f"### [{hit['resolution']}] {hit['target_id']} "
+                        f"({hit['source_kind']} | {ts}) "
+                        f"| node={hit['node_id']} | turns {hit['start_turn']}..{hit['end_turn']}"
+                    )
+                    print(f"**[{hit['match_field']}]** {hit['snippet']}")
+                    print()
+            return 0
         hits = search_nodes(
             ledger,
             args.query,
-            resolution=normalize_resolution(args.resolution) if args.resolution else None,
+            resolution=resolved_res,
             source_kind=args.source_kind,
             since=args.since,
             until=args.until,
