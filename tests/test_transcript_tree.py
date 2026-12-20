@@ -1941,3 +1941,144 @@ def test_slice3_toas_config_fallback_toml_parser(tmp_path: Path, monkeypatch) ->
     cfg_path.write_text(sample, encoding="utf-8")
     monkeypatch.setattr(toas_config, "tomllib", None)
     assert toas_config.load_toml_file(cfg_path) == parsed
+
+
+def test_slice4_toas_config_formatting_and_probing(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import urllib.error
+    import urllib.request
+
+    from transcript_tree import toas_config
+
+    # _format_toml_key / _format_toml_value / dump_toml
+    assert toas_config._format_toml_key("plain_key-1") == "plain_key-1"
+    assert toas_config._format_toml_key("a.b") == '"a.b"'
+    assert toas_config._format_toml_value(True) == "true"
+    assert toas_config._format_toml_value(False) == "false"
+    assert toas_config._format_toml_value(42) == "42"
+    assert toas_config._format_toml_value(1.5) == "1.5"
+    assert toas_config._format_toml_value("hi") == '"hi"'
+    assert toas_config._format_toml_value([1, "a"]) == '[1, "a"]'
+    assert toas_config._format_toml_value({"k": "v"}) == '{ k = "v" }'
+    assert toas_config._format_toml_value(object()).startswith('"<object object')
+
+    dumped = toas_config.dump_toml({"top": 1, "empty": {}, "sec": {"a": True}})
+    assert "[empty]" in dumped
+    assert "[sec]" in dumped
+
+    # _normalize_endpoints / _normalize_targets edge cases
+    eps = toas_config._normalize_endpoints(
+        {"endpoints": ["skip", {"id": ""}, {"id": "e1", "base_url": "http://x"}]}
+    )
+    assert list(eps) == ["e1"]
+    eps_dict = toas_config._normalize_endpoints(
+        {"endpoints": {"bad": "x", "e2": {"base_url": "http://y"}, "": {}}}
+    )
+    assert list(eps_dict) == ["e2"]
+
+    tgts_list = toas_config._normalize_targets({"targets": ["skip", {"id": ""}, {"id": "t1"}]})
+    assert list(tgts_list) == ["t1"]
+    tgts_dict = toas_config._normalize_targets({"targets": {"bad": "x", " ": {}, "t2": {}}})
+    assert list(tgts_dict) == ["t2"]
+
+    # resolve_toas_targets edge cases
+    assert toas_config.resolve_toas_targets({"llm": "not-a-dict"}) == []
+    assert toas_config.resolve_toas_targets({"llm": {"targets": {"t1": {}}}}) == []
+    direct = toas_config.resolve_toas_targets(
+        {"llm": {"base_url": "http://127.0.0.1:8080/v1", "model": "m1"}}
+    )
+    assert len(direct) == 1 and direct[0].target_id == "default"
+    multi = toas_config.resolve_toas_targets(
+        {
+            "llm": {
+                "target": "t2",
+                "targets": {
+                    "t1": {"base_url": "http://127.0.0.1:1/v1", "model": "m1"},
+                    "t2": {"base_url": "http://127.0.0.1:2/v1", "model": "m2"},
+                },
+            }
+        }
+    )
+    assert [t.target_id for t in multi] == ["t2", "t1"]
+    filtered = toas_config.resolve_toas_targets(
+        {
+            "llm": {
+                "targets": {
+                    "t1": {"base_url": "http://127.0.0.1:1/v1", "model": "m1"},
+                    "t2": {"base_url": "http://127.0.0.1:2/v1", "model": "m2"},
+                }
+            }
+        },
+        targets_filter=["t1", "missing", "t1"],
+    )
+    assert [t.target_id for t in filtered] == ["t1"]
+
+    # _extract_served_model_ids / _match_served_model
+    assert toas_config._extract_served_model_ids("nope") == []
+    assert toas_config._extract_served_model_ids({"data": "nope"}) == []
+    assert toas_config._extract_served_model_ids(
+        {"models": [{"id": "m1"}, {"id": ""}, "m2", "   ", 123]}
+    ) == ["m1", "m2"]
+    assert toas_config._match_served_model("m1", []) is None
+    assert toas_config._match_served_model("", ["m1"]) == "m1"
+    assert toas_config._match_served_model("m1", ["m1", "m2"]) == "m1"
+    assert toas_config._match_served_model("org/m1", ["m1", "m2"]) == "m1"
+    assert toas_config._match_served_model("other", ["only"]) == "only"
+    assert toas_config._match_served_model("other", ["a", "b"]) is None
+
+    # _probe_target_with_model (mocked, no network)
+    class FakeResp:
+        def __init__(self, status: int, body: str) -> None:
+            self.status = status
+            self._buf = io.BytesIO(body.encode("utf-8"))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+    target_remote = toas_config.ResolvedToasTarget(
+        target_id="r1",
+        endpoint_id="e1",
+        base_url="https://example.invalid/v1",
+        model="m1",
+        api_key_source="env",
+        api_key_ref="TEST_KEY",
+        provider="openai",
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=2.0: FakeResp(500, "{}"))
+    assert toas_config._probe_target_with_model(target_remote, env={"TEST_KEY": "tok"})[0] is False
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout=2.0: FakeResp(200, "not json")
+    )
+    assert toas_config._probe_target_with_model(target_remote, env={})[0] is False
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout=2.0: FakeResp(200, '{"data": []}')
+    )
+    assert toas_config._probe_target_with_model(target_remote, env={})[0] is False
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=2.0: FakeResp(200, '{"data": [{"id": "a"}, {"id": "b"}]}'),
+    )
+    assert toas_config._probe_target_with_model(target_remote, env={})[0] is False
+
+    def raise_url_err(req, timeout=2.0):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_url_err)
+    assert toas_config._probe_target_with_model(target_remote, env={})[0] is False
+
+    # write_effective_toas_config with provider
+    src_cfg = tmp_path / "src.toml"
+    dst_cfg = tmp_path / "dst.toml"
+    src_cfg.write_text('[llm]\ntarget = "r1"\n', encoding="utf-8")
+    toas_config.write_effective_toas_config(src_cfg, dst_cfg, target_remote)
+    assert 'provider = "openai"' in dst_cfg.read_text(encoding="utf-8")
