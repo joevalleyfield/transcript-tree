@@ -6,12 +6,12 @@
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
-- [`261219-coverage-ratchet-to-100`](open/261219-coverage-ratchet-to-100.md) — Ratchet statement and branch coverage from `75%` to `100%` via interleaved quality commits (one quality commit between every feature commit).
 <!-- WORKBOARD:OPEN:END -->
 
 ## 2. Recent Closures
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261219-coverage-ratchet-to-100` — Ratcheted statement and branch coverage from `75%` to **`100.00%`** across all 9 modules (`1959` statements, `792` branches, `0` missed, `0` partial), bumped `requires-python = ">=3.11"` (dropping the 251-line fallback TOML parser in `toas_config.py`), and enforced `--cov-fail-under=100` in `pyproject.toml`; verified `./scripts/check` passes (`44 passed`, `100.00%` coverage).
 - `261211-search-discovery-and-turn-windows` — Added `start_turn`/`end_turn` to the FTS5 index and `discover_nodes()` in `search.py` (grouped one-per-target with bounded match snippets and post-grouping limit), wired `search --discover [--snippet-tokens N]` and `show --node-id ID [--window N]` in `cli.py` with actionable stderr diagnostics on missing/stale anchors; verified `./scripts/check` passes (`37 passed`, `77.22%` coverage).
 - `261219-configurable-day-boundaries` — Added `DayBoundaryConfig` and `day_key_for_timestamp()` in `models.py`, persisted `day_boundary` in `inventory.json` with `InventoryLedger.session_day_key()` dynamic bucketing across `ledger.py` and `refinement.py`, and added `transcript-tree day-boundary show|set`; verified `./scripts/check` passes (`35 passed`, `76.13%` coverage).
 - `261219-quality-gate-and-coverage-floor` — Adopted `scripts/check` (`ruff format --check`, `ruff check`, `pytest` with branch coverage, `uv build`), `pytest-cov` (`--cov-fail-under=75` ratchet floor), `AGENTS.md` verification gate, Ruff fixes (`RUF012` + formatting), and `day`/`group` + `toas_config` regression tests; verified `./scripts/check` passes (`34 passed`, `75.51%` coverage).
