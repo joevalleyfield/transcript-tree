@@ -2102,3 +2102,118 @@ def test_slice6_adapters_antigravity_and_toas_edges(tmp_path: Path) -> None:
     no_user_md = tmp_path / "no_user.md"
     no_user_md.write_text("## TOAS:ASSISTANT\nhello\n", encoding="utf-8")
     assert "hello" in adapters.parse_toas_markdown(no_user_md)[0].user_text
+
+
+def test_slice7_adapters_codex_and_claude_edges(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    from transcript_tree import adapters
+
+    # TOAS discovery edges: missing root, non-session file, empty session file, ASSISTANT before USER
+    assert adapters.discover_toas_sessions(tmp_path / "missing_toas") == ([], {})
+    ws = tmp_path / "ws"
+    toas_dir = ws / ".toas"
+    toas_dir.mkdir(parents=True)
+    (toas_dir / "notes.md").write_text("ignored", encoding="utf-8")
+    (toas_dir / "session-empty.md").write_text("   \n", encoding="utf-8")
+    (toas_dir / "session-1.md").write_text(
+        "## TOAS:SYSTEM\nsys\n## TOAS:USER\nhi\n## TOAS:ASSISTANT\nhello\n",
+        encoding="utf-8",
+    )
+    toas_sessions, _ = adapters.discover_toas_sessions(ws)
+    assert [s.session_id for s in toas_sessions] == ["toas:ws:session-1"]
+
+    # Codex: missing root, .zst without zstd, blank line, bad JSON, empty/non-matching response_items
+    assert adapters.discover_codex_sessions(tmp_path / "missing_codex") == ([], {})
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    zst_path = tmp_path / "log.jsonl.zst"
+    zst_path.write_bytes(b"fake")
+    assert adapters._read_codex_lines(zst_path) == []
+
+    codex_root = tmp_path / "codex"
+    codex_root.mkdir()
+    (codex_root / "empty.jsonl").write_text("\n", encoding="utf-8")
+    codex_log = codex_root / "s1.jsonl"
+    codex_log.write_text(
+        "\n".join(
+            [
+                "",
+                "{not json",
+                json.dumps({"type": "response_item", "payload": {"type": "other"}}),
+                json.dumps(
+                    {
+                        "type": "event_msg",
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "payload": {"type": "user_message", "message": "hi"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "message", "role": "assistant", "content": "   "},
+                    }
+                ),
+                json.dumps({"type": "response_item", "payload": {"type": "other"}}),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "function_call", "name": "rg"},
+                    }
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    codex_sessions, codex_turns = adapters.discover_codex_sessions(codex_root)
+    assert [s.session_id for s in codex_sessions] == ["codex:s1"]
+    assert codex_turns["codex:s1"][0].tool_names == ("rg",)
+
+    # Claude: missing root, empty log, blank line, bad JSON, empty user, assistant edges
+    assert adapters.discover_claude_sessions(tmp_path / "missing_claude") == ([], {})
+    claude_root = tmp_path / "claude" / "proj"
+    claude_root.mkdir(parents=True)
+    (claude_root / "empty.jsonl").write_text("\n", encoding="utf-8")
+    claude_log = claude_root / "c1.jsonl"
+    claude_log.write_text(
+        "\n".join(
+            [
+                "",
+                "{not json",
+                json.dumps({"type": "assistant", "message": {"content": "early"}}),
+                json.dumps({"type": "user", "message": {"content": "   "}}),
+                json.dumps(
+                    {
+                        "type": "user",
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "message": {"content": "ask"},
+                    }
+                ),
+                json.dumps({"type": "assistant", "message": {"content": "str reply"}}),
+                json.dumps({"type": "assistant", "message": {"content": 123}}),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [
+                                "not-a-dict",
+                                {"type": "thinking", "text": "skip"},
+                                {"type": "tool_use", "name": "read_file"},
+                            ]
+                        },
+                    }
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    claude_sessions, claude_turns = adapters.discover_claude_sessions(tmp_path / "claude")
+    assert [s.session_id for s in claude_sessions] == ["claude:proj:c1"]
+    assert claude_turns["claude:proj:c1"][0].assistant_text == "str reply"
+    assert claude_turns["claude:proj:c1"][0].tool_names == ("read_file",)
+
+    # Text extractors
+    assert adapters._extract_codex_text("hello") == "hello"
+    assert adapters._extract_codex_text("<environment_context>x") == ""
+    assert adapters._extract_codex_text(["skip", {"text": "ok"}]) == "ok"
+    assert adapters._extract_codex_text(42) == ""
+    assert adapters._extract_claude_text(42) == ""
