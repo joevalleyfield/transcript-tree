@@ -128,3 +128,26 @@ Verified (2026-12-20 read of cli.py and search.py):
   turn windows are for disambiguation, not browsing.
 - Decided (cycle): explicit --state-root in examples for portability
   and to match the distiller skill, even though a default exists.
+
+## Resolution (2026-12-20)
+
+Added `skills/transcript-tree-search/SKILL.md` (read-only recall: discover -> show --node-id --window, citations, guardrails, worked example) and a README install symlink line for the new skill. No CLI or script changes.
+
+Decisions (decided (cycle)):
+
+- Separate skill from `transcript-distiller` (distillation write path vs. read-only recall); named `transcript-tree-search` to mirror the CLI subcommand.
+- Prefer `session`/`day` rollups before `turn` windows; explicit `--state-root` in examples.
+- Document FTS5 quoting as a workaround and file `261220-fts5-query-sanitization` rather than silently fixing the CLI inside a skill-authoring change.
+
+Evidence (all verified 2026-12-20 against scratch state root `${TMPDIR}/transcript-tree-search-skill-smoke` seeded via `InventoryLedger.save_node` with 3 turn + 1 session + 1 day fixtures):
+
+- `search "FTS5" --discover` rc=0: one hit per target (`day:2026-12-20`, `turn:demo-session:0`; session suppressed by higher-ranked turn hit for the same target), bracketed `[FTS5]` snippet.
+- `search "FTS5" --discover --json`: `match_field` `text`, start/end turns, `rank`.
+- `show --resolution turn --node-id turn:demo-session:1 --window 1` rc=0: turns 0..2 symmetric expansion.
+- `show --resolution session --node-id session:demo-session --window 1` and the `day` anchor rc=0: anchor only (turn-only `--window` confirmed).
+- `show --resolution turn --node-id turn:demo-session:99` rc=1, stderr `Node not found: ... Run 'transcript-tree reindex' ...`.
+- `show --resolution turn --target-id demo-session` rc=0: all 3 turns.
+- `search zzznohit` (plain and `--discover`) rc=0: `No matching distilled nodes.`
+- GAP found: unquoted `inventory.json` / `zzz-no-such-term` crash with FTS5 `OperationalError` tracebacks (rc=1); quoted `'"zzz-no-such-term"'` returns a clean no-hit. Filed `261220-fts5-query-sanitization`.
+
+Verification: docs-only change; per task acceptance, example verification above is the gate; `./scripts/check` not run (no source or test files changed). `src/` and `scripts/` untouched.

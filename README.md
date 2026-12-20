@@ -26,6 +26,8 @@ and distilling them progressively—one bite at a time:
 uv tool install --editable /Users/tim/Documents/Projects/transcript-tree
 ln -sfn /Users/tim/Documents/Projects/transcript-tree/skills/transcript-distiller \
   ~/.agents/skills/transcript-distiller
+ln -sfn /Users/tim/Documents/Projects/transcript-tree/skills/transcript-tree-search \
+  ~/.agents/skills/transcript-tree-search
 ```
 
 ## Quick Start
