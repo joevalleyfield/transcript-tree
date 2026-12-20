@@ -2217,3 +2217,149 @@ def test_slice7_adapters_codex_and_claude_edges(tmp_path: Path, monkeypatch) -> 
     assert adapters._extract_codex_text(["skip", {"text": "ok"}]) == "ok"
     assert adapters._extract_codex_text(42) == ""
     assert adapters._extract_claude_text(42) == ""
+
+
+def test_slice8_adapters_pi_opencode_chatgpt_edges(tmp_path: Path) -> None:
+    import sqlite3
+
+    from transcript_tree import adapters
+
+    assert adapters._ms_to_iso(None) == ""
+    assert adapters._sec_to_iso(None) == ""
+
+    # Pi: missing root, empty log, blank line, bad JSON, empty user, non-dict/unknown blocks
+    assert adapters.discover_pi_sessions(tmp_path / "missing_pi") == ([], {})
+    pi_root = tmp_path / "pi" / "proj"
+    pi_root.mkdir(parents=True)
+    (pi_root / "empty.jsonl").write_text("\n", encoding="utf-8")
+    (pi_root / "p1.jsonl").write_text(
+        "\n".join(
+            [
+                "",
+                "{not json",
+                json.dumps({"type": "message", "message": {"role": "assistant", "content": []}}),
+                json.dumps({"type": "message", "message": {"role": "user", "content": "   "}}),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "message": {"role": "user", "content": "hello"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                "not-a-dict",
+                                {"type": "other"},
+                                {"type": "text", "text": "world"},
+                                {"type": "toolCall", "name": "ls"},
+                            ],
+                        },
+                    }
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pi_sessions, pi_turns = adapters.discover_pi_sessions(tmp_path / "pi")
+    assert [s.session_id for s in pi_sessions] == ["pi:proj:p1"]
+    assert pi_turns["pi:proj:p1"][0].assistant_text == "world"
+    assert pi_turns["pi:proj:p1"][0].tool_names == ("ls",)
+
+    # OpenCode: bad JSON part/msg, empty session, empty user, non-assistant role, unknown part
+    db_path = tmp_path / "opencode.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE session (id TEXT, directory TEXT, time_updated INTEGER)")
+    conn.execute("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)")
+    conn.execute(
+        "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT)"
+    )
+    conn.execute("INSERT INTO session VALUES ('s_empty', '/w', 1)")
+    conn.execute("INSERT INTO session VALUES ('s1', '/w', 2)")
+    conn.execute("INSERT INTO message VALUES ('m_bad', 's1', 1, '{bad')")
+    conn.execute(
+        "INSERT INTO message VALUES ('m_early', 's1', 2, ?)", (json.dumps({"role": "assistant"}),)
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('m_u_empty', 's1', 3, ?)", (json.dumps({"role": "user"}),)
+    )
+    conn.execute("INSERT INTO message VALUES ('m_u', 's1', 4, ?)", (json.dumps({"role": "user"}),))
+    conn.execute(
+        "INSERT INTO message VALUES ('m_a', 's1', 5, ?)", (json.dumps({"role": "assistant"}),)
+    )
+    conn.execute("INSERT INTO part VALUES ('p_bad', 'm_u', 's1', 1, '{bad')")
+    conn.execute(
+        "INSERT INTO part VALUES ('p_u', 'm_u', 's1', 2, ?)",
+        (json.dumps({"type": "text", "text": "ask"}),),
+    )
+    conn.execute(
+        "INSERT INTO part VALUES ('p_other', 'm_a', 's1', 3, ?)", (json.dumps({"type": "other"}),)
+    )
+    conn.execute(
+        "INSERT INTO part VALUES ('p_t', 'm_a', 's1', 4, ?)",
+        (json.dumps({"type": "text", "text": "ans"}),),
+    )
+    conn.commit()
+    conn.close()
+
+    oc_sessions, oc_turns = adapters.discover_opencode_sessions(db_path)
+    assert [s.session_id for s in oc_sessions] == ["opencode:s1"]
+    assert oc_turns["opencode:s1"][0].assistant_text == "ans"
+
+    # ChatGPT: _extract_chatgpt_parts edges
+    assert adapters._extract_chatgpt_parts({"parts": [{"text": "p1"}]}) == "p1"
+    assert adapters._extract_chatgpt_parts({"text": "t1"}) == "t1"
+    assert adapters._extract_chatgpt_parts({}) == ""
+
+    # ChatGPT: parse_chatgpt_conversation edges
+    assert adapters.parse_chatgpt_conversation({"mapping": []}) == []
+    assert (
+        adapters.parse_chatgpt_conversation({"mapping": {"n1": "bad"}, "current_node": "n1"}) == []
+    )
+    conv_edges = {
+        "conversation_id": "c1",
+        "current_node": "n4",
+        "mapping": {
+            "n0": {
+                "parent": None,
+                "message": {
+                    "metadata": {"is_visually_hidden_from_conversation": True},
+                    "author": {"role": "user"},
+                    "content": {"parts": ["hidden"]},
+                },
+            },
+            "n1": {
+                "parent": "n0",
+                "message": {"author": {"role": "assistant"}, "content": {"parts": ["early"]}},
+            },
+            "n2": {
+                "parent": "n1",
+                "message": {"author": {"role": "user"}, "content": {"parts": ["   "]}},
+            },
+            "n3": {
+                "parent": "n2",
+                "message": {"author": {"role": "user"}, "content": {"parts": ["hi"]}},
+            },
+            "n4": {
+                "parent": "n3",
+                "message": {"author": {"role": "system"}, "content": {"parts": ["sys"]}},
+            },
+        },
+    }
+    assert len(adapters.parse_chatgpt_conversation(conv_edges)) == 1
+
+    # ChatGPT: discover_chatgpt_sessions edges
+    assert adapters.discover_chatgpt_sessions(tmp_path / "missing_cg") == ([], {})
+    cg_root = tmp_path / "cg"
+    cg_root.mkdir()
+    (cg_root / "conversations-1.json").write_text("{bad", encoding="utf-8")
+    (cg_root / "conversations-2.json").write_text("{}", encoding="utf-8")
+    (cg_root / "conversations.json").write_text(
+        json.dumps(["not-a-dict", {}, {"conversation_id": "empty_c", "mapping": {}}, conv_edges]),
+        encoding="utf-8",
+    )
+    cg_sessions, _ = adapters.discover_chatgpt_sessions(cg_root)
+    assert [s.session_id for s in cg_sessions] == ["chatgpt:c1"]
