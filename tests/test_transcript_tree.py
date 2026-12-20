@@ -2657,3 +2657,19 @@ def test_cli_render_prompt(tmp_path: Path, monkeypatch, capsys) -> None:
     override_args = ["render-prompt", "--state-root", str(state), "--resolution", "day"]
     assert main(override_args + ["--prompts-dir", str(cli_dir)]) == 0
     assert capsys.readouterr().out.strip() == "CLI RENDER"
+
+    # Nonexistent explicit --prompts-dir fails closed instead of falling back.
+    missing_dir = tmp_path / "does-not-exist"
+    assert main(override_args + ["--prompts-dir", str(missing_dir)]) == 1
+    assert "prompts directory not found" in capsys.readouterr().err
+
+    # Nonexistent explicit TRANSCRIPT_TREE_PROMPTS_DIR also fails closed.
+    monkeypatch.setenv("TRANSCRIPT_TREE_PROMPTS_DIR", str(missing_dir))
+    assert main(override_args) == 1
+    assert "prompts directory not found" in capsys.readouterr().err
+    monkeypatch.delenv("TRANSCRIPT_TREE_PROMPTS_DIR", raising=False)
+
+    # Empty or whitespace-only override file fails closed.
+    (cli_dir / "day.md").write_text("   \n\t", encoding="utf-8")
+    assert main(override_args + ["--prompts-dir", str(cli_dir)]) == 1
+    assert "prompt file is empty" in capsys.readouterr().err

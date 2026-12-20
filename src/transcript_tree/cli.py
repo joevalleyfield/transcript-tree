@@ -384,7 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "render-prompt":
         try:
             canon, tier, text = resolve_prompt_env(args.resolution, prompts_dir=args.prompts_dir)
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
             return 1
         if args.json:

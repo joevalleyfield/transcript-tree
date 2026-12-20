@@ -46,22 +46,33 @@ def resolve_prompt(
     Tier precedence (first tier providing ``<resolution>.md`` wins):
     ``prompts_dir`` (CLI) > ``env_dir`` > ``xdg_dir`` > bundled defaults.
     Legacy ``group`` normalizes to ``day``. Raises ``FileNotFoundError`` when the
-    resolution is unknown or no tier — including the bundled defaults — provides
-    the file.
+    resolution is unknown, an explicit ``prompts_dir`` or ``env_dir`` does not
+    exist as a directory, or no tier — including the bundled defaults — provides
+    the file. Raises ``ValueError`` when a matching override file is empty or
+    whitespace-only.
     """
     canonical = normalize_resolution(resolution)
     if canonical not in RESOLUTIONS:
         raise FileNotFoundError(f"unknown resolution: {resolution!r}")
     candidates: list[tuple[str, Path]] = []
     if prompts_dir:
-        candidates.append(("cli", Path(prompts_dir) / f"{canonical}.md"))
+        cli_path = Path(prompts_dir)
+        if not cli_path.is_dir():
+            raise FileNotFoundError(f"prompts directory not found: {prompts_dir}")
+        candidates.append(("cli", cli_path / f"{canonical}.md"))
     if env_dir:
-        candidates.append(("env", Path(env_dir) / f"{canonical}.md"))
+        env_path = Path(env_dir)
+        if not env_path.is_dir():
+            raise FileNotFoundError(f"prompts directory not found: {env_dir}")
+        candidates.append(("env", env_path / f"{canonical}.md"))
     if xdg_dir:
         candidates.append(("xdg", Path(xdg_dir) / f"{canonical}.md"))
     for tier, path in candidates:
         if path.is_file():
-            return canonical, tier, path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
+            if not text.strip():
+                raise ValueError(f"prompt file is empty: {path}")
+            return canonical, tier, text
     return canonical, "bundled", _bundled_prompt_text(canonical)
 
 
