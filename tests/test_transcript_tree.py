@@ -2049,3 +2049,56 @@ def test_slice5_toas_config_100(tmp_path: Path, monkeypatch) -> None:
     assert diags and "No matching targets" in diags[0]
 
     assert toas_config.main(["--config", str(empty_cfg), "--targets", " , ", "--json"]) == 0
+
+
+def test_slice6_adapters_antigravity_and_toas_edges(tmp_path: Path) -> None:
+    from transcript_tree import adapters
+
+    # Antigravity: blank line, bad JSON, missing tool name, empty PLANNER_RESPONSE, missing root
+    ag_root = tmp_path / "brain"
+    ag_log = ag_root / "s1" / ".system_generated" / "logs" / "transcript.jsonl"
+    ag_log.parent.mkdir(parents=True)
+    ag_log.write_text(
+        "\n".join(
+            [
+                "",
+                "{not json",
+                json.dumps({"type": "PLANNER_RESPONSE", "content": "before user"}),
+                json.dumps({"type": "USER_INPUT", "content": "hello", "created_at": "2026-01-01"}),
+                json.dumps({"type": "TOOL", "tool_calls": [{"name": ""}, {"name": "read_file"}]}),
+                json.dumps({"type": "PLANNER_RESPONSE", "content": "   "}),
+                json.dumps({"type": "PLANNER_RESPONSE", "content": "done"}),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    ag_empty_log = ag_root / "s2" / ".system_generated" / "logs" / "transcript.jsonl"
+    ag_empty_log.parent.mkdir(parents=True)
+    ag_empty_log.write_text("\n", encoding="utf-8")
+
+    assert adapters.discover_antigravity_sessions(tmp_path / "missing_brain") == ([], {})
+    ag_sessions, ag_turns = adapters.discover_antigravity_sessions(ag_root)
+    assert [s.session_id for s in ag_sessions] == ["antigravity:s1"]
+    assert ag_turns["antigravity:s1"][0].tool_names == ("read_file",)
+    assert ag_turns["antigravity:s1"][0].assistant_text == "done"
+
+    # TOAS: _extract_toas_tool_names (valid JSON, no name, invalid JSON regex fallback, no match)
+    assert adapters._extract_toas_tool_names(
+        '<tool_call>{"name": "ls"}</tool_call>\n'
+        '<tool_call>{"other": 1}</tool_call>\n'
+        '<tool_call>{bad "name": "rg"}</tool_call>\n'
+        "<tool_call>{bad}</tool_call>"
+    ) == ["ls", "rg"]
+
+    # TOAS: empty file, plain text without blocks, blocks without USER
+    empty_md = tmp_path / "empty.md"
+    empty_md.write_text("   \n", encoding="utf-8")
+    assert adapters.parse_toas_markdown(empty_md) == []
+
+    plain_md = tmp_path / "plain.md"
+    plain_md.write_text("just notes", encoding="utf-8")
+    assert adapters.parse_toas_markdown(plain_md)[0].user_text == "just notes"
+
+    no_user_md = tmp_path / "no_user.md"
+    no_user_md.write_text("## TOAS:ASSISTANT\nhello\n", encoding="utf-8")
+    assert "hello" in adapters.parse_toas_markdown(no_user_md)[0].user_text
