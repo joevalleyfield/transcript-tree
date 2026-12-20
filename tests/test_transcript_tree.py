@@ -2363,3 +2363,176 @@ def test_slice8_adapters_pi_opencode_chatgpt_edges(tmp_path: Path) -> None:
     )
     cg_sessions, _ = adapters.discover_chatgpt_sessions(cg_root)
     assert [s.session_id for s in cg_sessions] == ["chatgpt:c1"]
+
+
+def test_slice9_final_100(tmp_path: Path, monkeypatch, capsys) -> None:
+    import argparse
+
+    from transcript_tree import adapters, cli
+    from transcript_tree.ledger import InventoryLedger
+    from transcript_tree.models import SessionRecord, SummaryNode, TurnRecord
+    from transcript_tree.refinement import (
+        ExtractiveSummarizer,
+        ProgressiveRefiner,
+        next_window,
+        next_windows,
+        record_node,
+    )
+
+    # adapters.py 224->212: ASSISTANT block before any USER block, followed by USER
+    asst_before_user = tmp_path / "asst_first.md"
+    asst_before_user.write_text(
+        "## TOAS:ASSISTANT\nearly\n## TOAS:USER\nreal user\n", encoding="utf-8"
+    )
+    assert adapters.parse_toas_markdown(asst_before_user)[0].user_text == "real user"
+
+    # refinement.py edges
+    state_root = tmp_path / "state"
+    ledger = InventoryLedger(state_root)
+    ledger.init()
+    s1 = SessionRecord(
+        session_id="s1",
+        source_kind="toas",
+        source_path="s1.md",
+        group_key="2026-01-01",
+        updated_at="2026-01-01T12:00:00Z",
+        turn_count=2,
+        content_hash="h1",
+        session_kind="work",
+    )
+    t0 = TurnRecord(
+        turn_index=0, created_at="2026-01-01T12:00:00Z", user_text="u0", assistant_text="a0"
+    )
+    t1 = TurnRecord(
+        turn_index=1, created_at="2026-01-01T12:01:00Z", user_text="u1", assistant_text="a1"
+    )
+    ledger.record_scan([s1], {"s1": [t0, t1]})
+
+    # 208->204 & 218: step_days when a work session has no session node yet
+    refiner = ProgressiveRefiner(ledger, ExtractiveSummarizer())
+    assert refiner.step_days() == 0
+
+    # 274->297: next_windows with context_size=0, turn_idx=0
+    assert next_windows(ledger, stage="turn", context_size=0, batch_size=1, limit=1)
+
+    # 296: next_windows with context_size=1, turn_idx=0, no neighbor sessions, day node present
+    record_node(
+        ledger,
+        resolution="day",
+        target_id="2026-01-01",
+        start_turn=0,
+        end_turn=0,
+        text="day summary",
+        source_hashes=["dh"],
+    )
+    w_day_ctx = next_windows(ledger, stage="turn", context_size=1, batch_size=1, limit=1)
+    assert any("[day 2026-01-01]" in c for c in w_day_ctx[0]["context"])
+
+    # 272->270: next_windows with context_size=1, turn_idx=1, prev_node missing
+    entry = ledger.entries()["s1"]
+    entry.summarized_turn_count = 1
+    ledger.update_entry(entry)
+    assert next_windows(ledger, stage="turn", context_size=1, batch_size=1, limit=1)
+
+    # 415->413: next_window(stage="weekly") with invalid day target_id
+    record_node(
+        ledger,
+        resolution="day",
+        target_id="not-a-date",
+        start_turn=0,
+        end_turn=0,
+        text="bad date",
+        source_hashes=["bd"],
+    )
+    assert next_window(ledger, stage="weekly")["status"] in ("ok", "idle")
+
+    # 410->436: next_window with unknown stage
+    assert next_window(ledger, stage="unknown") == {"status": "idle"}
+
+    # 479->482 & 508->512: record_node with unknown resolution
+    record_node(
+        ledger,
+        resolution="custom",
+        target_id="x1",
+        start_turn=0,
+        end_turn=0,
+        text="custom node",
+        source_hashes=["ch"],
+    )
+
+    # cli.py 335->337, 337->339, 339->341: refine with --stage session and --stage day
+    assert cli.main(["refine", "--state-root", str(state_root), "--stage", "session"]) == 0
+    assert cli.main(["refine", "--state-root", str(state_root), "--stage", "day"]) == 0
+    capsys.readouterr()
+
+    # cli.py 427: show node with empty user_text and user_text_kind set
+    ledger.save_node(
+        SummaryNode(
+            node_id="turn:s1:0",
+            resolution="turn",
+            target_id="s1",
+            start_turn=0,
+            end_turn=0,
+            text="boiled away",
+            source_hashes=["h0"],
+            created_at="2026-01-01T12:00:00Z",
+            source_timestamp="2026-01-01T12:00:00Z",
+            user_text="",
+            user_text_kind="boilerplate",
+        )
+    )
+    assert cli.main(["show", "--state-root", str(state_root), "--resolution", "turn"]) == 0
+    assert "**[boilerplate]**" in capsys.readouterr().out
+
+    # cli.py 490->492: search text output with empty user_text
+    assert cli.main(["search", "boiled", "--state-root", str(state_root)]) == 0
+    assert "boiled away" in capsys.readouterr().out
+
+    # cli.py 405: show --node-id --window 1 when anchor is not in target_nodes
+    orig_load_nodes = InventoryLedger.load_nodes
+    monkeypatch.setattr(
+        InventoryLedger,
+        "load_nodes",
+        lambda self, res: [] if res == "turn" else orig_load_nodes(self, res),
+    )
+    assert (
+        cli.main(
+            [
+                "show",
+                "--state-root",
+                str(state_root),
+                "--resolution",
+                "turn",
+                "--node-id",
+                "turn:s1:0",
+                "--window",
+                "1",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    # cli.py 516->521, 525->536 & 536: fallback return 2 for unknown subcommands
+    monkeypatch.setattr(
+        argparse.ArgumentParser,
+        "parse_args",
+        lambda self, _argv=None: argparse.Namespace(
+            state_root=state_root, command="rules", rules_command="noop"
+        ),
+    )
+    assert cli.main([]) == 2
+    monkeypatch.setattr(
+        argparse.ArgumentParser,
+        "parse_args",
+        lambda self, _argv=None: argparse.Namespace(
+            state_root=state_root, command="day-boundary", day_boundary_command="noop"
+        ),
+    )
+    assert cli.main([]) == 2
+
+    # refinement.py 218: step_days when a pending day has no work session nodes
+    monkeypatch.setattr(
+        InventoryLedger, "pending_work", lambda self: {"pending_days": ["2099-01-01"]}
+    )
+    assert refiner.step_days() == 0
