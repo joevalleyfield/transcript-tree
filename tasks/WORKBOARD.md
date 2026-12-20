@@ -8,7 +8,7 @@
 <!-- WORKBOARD:OPEN:START -->
 - `261220-search-context-skill` - Add a read-only `skills/transcript-tree-search/` skill teaching active sessions to recall prior distilled context via `search --discover` then `show --node-id --window` (turn-only), with citation format and no raw-transcript/record-node paths.
 - `261220-decoupled-release-process` - Add a plain-uv, path-free `scripts/release` (explicit version, `scripts/check` + `uv build` + wheel prompt verification, local annotated `vX.Y.Z` tag, opt-in push) plus `CHANGELOG.md` and portable README install, decoupled from Tim's machine and from PyPI by default.
-- `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (personal owner, public, MIT decided 2026-12-20; default branch name, description, and topics still NEEDS TIM); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, no force-push.
+- `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (personal owner, public, MIT, default branch main decided 2026-12-20; description and topics still NEEDS TIM); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, no force-push.
 <!-- WORKBOARD:OPEN:END -->
 
 ## 2. Recent Closures

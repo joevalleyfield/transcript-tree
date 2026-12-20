@@ -8,7 +8,7 @@ keywords: github, remote, push, jj, git, gh, release
 Parent:
 Depends on:
 Blocks: 261220-decoupled-release-process (publish step only)
-Blocked by: operator decisions on default branch name, repo description, and topics (owner, visibility, and LICENSE decided 2026-12-20)
+Blocked by: operator decisions on repo description and topics (owner, visibility, LICENSE, and default branch decided 2026-12-20)
 Related: 261220-decoupled-release-process
 
 # Push the repository to GitHub
@@ -25,9 +25,9 @@ owner chosen deliberately by the operator rather than guessed.
 ## Scope
 
 - Operator decisions recorded 2026-12-20: GitHub owner is personal
-  (joevalleyfield), the repo is public, and the LICENSE is MIT.
-  Still NEEDS TIM before any push: default branch name, repo
-  description, and topics. Repo name is transcript-tree (presumed
+  (joevalleyfield), the repo is public, the LICENSE is MIT, and the
+  default branch is main. Still NEEDS TIM before any push: repo
+  description and topics. Repo name is transcript-tree (presumed
   from the project; confirm in pre-flight).
 - Pre-flight, all recorded as evidence before any push:
   - Clean working copy: jj status and git status show no changes.
@@ -60,9 +60,12 @@ owner chosen deliberately by the operator rather than guessed.
 ## Acceptance
 
 - Operator decisions recorded before the push: personal owner
-  (joevalleyfield), public visibility, MIT LICENSE decided
-  2026-12-20; default branch name, description, and topics still
+  (joevalleyfield), public visibility, MIT LICENSE, and default
+  branch main decided 2026-12-20; description and topics still
   NEEDS TIM. Repo name transcript-tree confirmed in pre-flight.
+  A main jj bookmark/git branch is created at the pushed tip
+  (none exists yet: jj bookmark list is empty and git HEAD is
+  detached).
 - Pre-flight evidence attached: jj/git status, branch/bookmark
   listing, .gitignore and git ls-files checks, secret-scan result.
 - origin remote configured and the full history pushed; remote HEAD
@@ -75,6 +78,8 @@ owner chosen deliberately by the operator rather than guessed.
 
 Verified (2026-12-20):
 - Operator decisions (2026-12-20): personal account (joevalleyfield), public repo, MIT license.
+- Operator decision (2026-12-20): default branch is main.
+- jj bookmark list returned no bookmarks and git branch shows detached HEAD (* (no branch)) on 2026-12-20, so pre-flight must create a main bookmark/branch at the pushed tip.
 - git remote -v and jj git remote list both empty: no remotes exist.
 - gh 2.108.0 logged in to github.com as joevalleyfield (keyring),
   Git operations protocol https, token scopes include repo and
