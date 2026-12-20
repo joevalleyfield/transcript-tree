@@ -1373,3 +1373,154 @@ def test_configurable_day_boundaries_and_rebucketing(tmp_path: Path, capsys) -> 
     # Refiner produces the new local day rollup
     assert refiner.step_days() == 1
     assert ledger.load_node("day", "day:2026-12-18") is not None
+
+
+def test_slice1_search_rules_models_and_ledger_edge_cases(tmp_path: Path) -> None:
+    """Close uncovered statements/branches in search.py, rules.py, models.py, and ledger.py."""
+    from transcript_tree.models import (
+        DayBoundaryConfig,
+        SessionRecord,
+        SummaryNode,
+        TurnRecord,
+        day_key_for_timestamp,
+        period_key,
+    )
+    from transcript_tree.rules import NoiseRule, classify_and_extract_tim_text, load_rules
+    from transcript_tree.search import rebuild_search_index
+
+    # models.py: short day key, invalid ISO date in weekly period_key, naive timestamp
+    assert period_key("2026-12", "weekly") == ""
+    assert period_key("2026-99-99", "weekly") == ""
+    assert period_key("2026-12-19", "daily") == ""
+    assert (
+        day_key_for_timestamp(
+            "2026-12-19T12:00:00",
+            config=DayBoundaryConfig(timezone="UTC", rollover_hour=0),
+        )
+        == "2026-12-19"
+    )
+
+    # rules.py: load_rules on nonexistent state_root, empty text, xml_tag, multi-kind empty
+    missing_root = tmp_path / "does-not-exist"
+    assert load_rules(missing_root)
+    assert not missing_root.exists()
+
+    assert classify_and_extract_tim_text("   ") == ("mechanical_prose", "")
+    xml_and_prefix = [
+        NoiseRule(id="x1", match_type="xml_tag", pattern="tool_result", kind="tool_result"),
+        NoiseRule(id="x2", match_type="xml_tag", pattern="sys_note", kind="system_reminder"),
+    ]
+    assert classify_and_extract_tim_text("<tool_result>ok</tool_result>", xml_and_prefix) == (
+        "tool_result",
+        "",
+    )
+    assert classify_and_extract_tim_text(
+        "<tool_result>ok</tool_result><sys_note>hi</sys_note>", xml_and_prefix
+    ) == ("tool_result", "")
+
+    # ledger.py: uninitialized read raises FileNotFoundError
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    with pytest.raises(FileNotFoundError):
+        ledger.entries()
+
+    # init() idempotency (second call skips writing inventory.json)
+    ledger.init()
+    ledger.init()
+
+    # load_turns() for unknown session
+    assert ledger.load_turns("codex:missing") == []
+
+    # session_day_key() falls back to group_key when updated_at is empty
+    no_ts = SessionRecord(
+        session_id="codex:no-ts",
+        source_kind="codex",
+        source_path="/tmp/no-ts.jsonl",
+        group_key="2026-12-10",
+        updated_at="",
+        turn_count=1,
+        content_hash="h1",
+    )
+    assert ledger.session_day_key(no_ts) == "2026-12-10"
+
+    # record_scan(): shrink turn_count resets watermarks; unchanged hash with new session_kind
+    t0 = TurnRecord(
+        turn_index=0, created_at="2026-12-19T10:00:00Z", user_text="a", assistant_text="b"
+    )
+    t1 = TurnRecord(
+        turn_index=1, created_at="2026-12-19T10:01:00Z", user_text="c", assistant_text="d"
+    )
+    s_two = SessionRecord(
+        session_id="codex:shrink",
+        source_kind="codex",
+        source_path="/tmp/shrink.jsonl",
+        group_key="2026-12-19",
+        updated_at="2026-12-19T10:01:00Z",
+        turn_count=2,
+        content_hash="h2",
+    )
+    ledger.record_scan([s_two], {"codex:shrink": [t0, t1]})
+    refiner = ProgressiveRefiner(ledger, ExtractiveSummarizer())
+    assert refiner.step_turns() == 2
+
+    s_one = SessionRecord(
+        session_id="codex:shrink",
+        source_kind="codex",
+        source_path="/tmp/shrink.jsonl",
+        group_key="2026-12-19",
+        updated_at="2026-12-19T10:02:00Z",
+        turn_count=1,
+        content_hash="h1-rewritten",
+    )
+    ledger.record_scan([s_one], {"codex:shrink": [t0]})
+    entry = ledger.entries()["codex:shrink"]
+    assert entry.summarized_turn_count == 0
+    assert entry.session_summary_turn_count == 0
+
+    s_one_meta = SessionRecord(
+        session_id="codex:shrink",
+        source_kind="codex",
+        source_path="/tmp/shrink.jsonl",
+        group_key="2026-12-19",
+        updated_at="2026-12-19T10:02:00Z",
+        turn_count=1,
+        content_hash="h1-rewritten",
+        session_kind="distillation",
+    )
+    ledger.record_scan([s_one_meta], {"codex:shrink": [t0]})
+    assert ledger.entries()["codex:shrink"].session.session_kind == "distillation"
+
+    # _pending_period_counts skips day nodes with invalid/short target_id
+    ledger.save_node(
+        SummaryNode(
+            node_id="day:short",
+            resolution="day",
+            target_id="bad",
+            start_turn=0,
+            end_turn=0,
+            text="short",
+        )
+    )
+    _ = ledger.pending_work()
+
+    # Non-selective reset_watermarks resets work sessions and skips distillation sessions
+    s_work = SessionRecord(
+        session_id="codex:work",
+        source_kind="codex",
+        source_path="/tmp/work.jsonl",
+        group_key="2026-12-19",
+        updated_at="2026-12-19T11:00:00Z",
+        turn_count=1,
+        content_hash="hw",
+    )
+    ledger.record_scan([s_work], {"codex:work": [t0]})
+    assert refiner.step_turns() == 1
+    reset_result = ledger.reset_watermarks(extractive_only=False)
+    assert reset_result["reset_sessions"] == 1
+    assert ledger.entries()["codex:work"].summarized_turn_count == 0
+
+    # search.py: pre-existing temporary index file is unlinked before rebuild
+    tmp_db = state / ".search.sqlite.tmp"
+    tmp_db.write_bytes(b"stale")
+    rebuild_search_index(ledger)
+    assert not tmp_db.exists()
