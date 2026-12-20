@@ -2019,3 +2019,33 @@ def test_slice4_toas_config_formatting_and_probing(tmp_path: Path, monkeypatch) 
     src_cfg.write_text('[llm]\ntarget = "r1"\n', encoding="utf-8")
     toas_config.write_effective_toas_config(src_cfg, dst_cfg, target_remote)
     assert 'provider = "openai"' in dst_cfg.read_text(encoding="utf-8")
+
+
+def test_slice5_toas_config_100(tmp_path: Path, monkeypatch) -> None:
+    import urllib.error
+    import urllib.request
+
+    from transcript_tree import toas_config
+
+    def raise_url_err(req, timeout=2.0):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_url_err)
+
+    no_auth = toas_config.ResolvedToasTarget(
+        target_id="r1",
+        endpoint_id="e1",
+        base_url="https://example.invalid/v1",
+        model="m1",
+        api_key_source="none",
+        api_key_ref="",
+    )
+    assert toas_config._probe_target_with_model(no_auth, env={})[0] is False
+
+    empty_cfg = tmp_path / "empty.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+    target, diags = toas_config.select_live_target(empty_cfg)
+    assert target is None
+    assert diags and "No matching targets" in diags[0]
+
+    assert toas_config.main(["--config", str(empty_cfg), "--targets", " , ", "--json"]) == 0
