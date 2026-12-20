@@ -1669,3 +1669,212 @@ def test_search_discovery_and_turn_windows(
     err = capsys.readouterr().err
     assert "Node not found: turn:missing:99" in err
     assert "reindex" in err
+
+
+def test_slice2_search_discovery_filters_and_cli_paths(tmp_path: Path, capsys) -> None:
+    """Cover discover_nodes filters/fallbacks, refinement edge cases, and CLI output paths."""
+    from transcript_tree.cli import _default_source_roots
+    from transcript_tree.models import SessionRecord, TurnRecord
+    from transcript_tree.refinement import next_windows, record_node
+    from transcript_tree.search import discover_nodes
+
+    # _default_source_roots returns expected keys
+    defaults = _default_source_roots()
+    assert {"antigravity", "codex", "claude", "toas", "pi", "opencode"}.issubset(defaults)
+
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    ledger.init()
+    s_work = SessionRecord(
+        session_id="codex:w1",
+        source_kind="codex",
+        source_path="/tmp/w1.jsonl",
+        group_key="2026-12-10",
+        updated_at="2026-12-10T12:00:00Z",
+        turn_count=2,
+        content_hash="fp-w1",
+        session_kind="work",
+    )
+    s_skip = SessionRecord(
+        session_id="codex:skip1",
+        source_kind="codex",
+        source_path="/tmp/skip1.jsonl",
+        group_key="2026-12-10",
+        updated_at="2026-12-10T12:05:00Z",
+        turn_count=1,
+        content_hash="fp-skip1",
+        session_kind="heartbeat",
+    )
+    t0 = TurnRecord(
+        turn_index=0,
+        created_at="2026-12-10T11:00:00Z",
+        user_text="first prompt",
+        assistant_text="assistant mentions cobaltneedle",
+    )
+    t1 = TurnRecord(
+        turn_index=1,
+        created_at="2026-12-10T11:05:00Z",
+        user_text="second prompt cobaltneedle",
+        assistant_text="follow-up cobaltneedle",
+    )
+    ledger.record_scan([s_work, s_skip], {"codex:w1": [t0, t1], "codex:skip1": []})
+
+    # next_windows limit <= 0 returns empty
+    assert next_windows(ledger, limit=0) == []
+
+    # record_node with turn nodes (and out-of-range turn index)
+    record_node(
+        ledger,
+        resolution="turn",
+        target_id="codex:w1",
+        start_turn=0,
+        end_turn=0,
+        text="assistant summary with cobaltneedle",
+        source_hashes=("h0",),
+    )
+    record_node(
+        ledger,
+        resolution="turn",
+        target_id="codex:w1",
+        start_turn=1,
+        end_turn=1,
+        text="second summary cobaltneedle",
+        source_hashes=("h1",),
+    )
+    record_node(
+        ledger,
+        resolution="turn",
+        target_id="codex:w1",
+        start_turn=99,
+        end_turn=99,
+        text="out of range turn",
+        source_hashes=("h99",),
+    )
+    # Reset summarized_turn_count back to 2 so session work is clean
+    entry = ledger.entries()["codex:w1"]
+    entry.summarized_turn_count = 2
+    ledger.update_entry(entry)
+
+    # discover_nodes auto-rebuilds when index db is missing
+    hits = discover_nodes(
+        ledger,
+        "cobaltneedle",
+        resolution="turn",
+        source_kind="codex",
+        since="2026-12-01",
+        until="2026-12-31",
+        limit=10,
+    )
+    assert len(hits) == 1
+    assert hits[0]["target_id"] == "codex:w1"
+
+    # discover_nodes with day resolution (empty result)
+    assert discover_nodes(ledger, "cobaltneedle", resolution="day") == []
+
+    # discover_nodes matching only in text (not user_text)
+    t_only = discover_nodes(ledger, '"assistant summary"', resolution="turn")
+    assert len(t_only) == 1
+    assert t_only[0]["match_field"] == "text"
+
+    # next_windows for session stage
+    sess_batch = next_windows(ledger, stage="session")
+    assert len(sess_batch) == 1
+    assert sess_batch[0]["resolution"] == "session"
+
+    # step_sessions with limit=0 returns 0 immediately
+    refiner = ProgressiveRefiner(ledger, ExtractiveSummarizer())
+    assert refiner.step_sessions(limit=0) == 0
+    assert refiner.step_sessions(limit=1) == 1
+
+    # next_windows for day stage
+    day_batch = next_windows(ledger, stage="day")
+    assert len(day_batch) == 1
+    assert day_batch[0]["resolution"] == "day"
+
+    # step_days with limit=0 returns 0 immediately
+    assert refiner.step_days(limit=0) == 0
+    assert refiner.step_days(limit=1) == 1
+
+    # next_windows weekly returns pending window
+    assert next_windows(ledger, stage="weekly")[0]["status"] == "ok"
+
+    # CLI pending (text with skipped + json)
+    assert main(["pending", "--state-root", str(state)]) == 0
+    assert "skipped:" in capsys.readouterr().out
+    assert main(["pending", "--state-root", str(state), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["skipped"]
+
+    # CLI search --discover empty result (non-json)
+    assert main(["search", "--state-root", str(state), "--discover", "zzznomatchzzz"]) == 0
+    assert "No matching distilled nodes." in capsys.readouterr().out
+
+    # CLI search non-json empty and non-empty
+    assert main(["search", "--state-root", str(state), "zzznomatchzzz"]) == 0
+    assert "No matching distilled nodes." in capsys.readouterr().out
+    assert main(["search", "--state-root", str(state), "cobaltneedle"]) == 0
+    out = capsys.readouterr().out
+    assert "codex:w1" in out
+
+    # CLI show empty resolution, --target-id filter, and non-turn node with --window
+    assert main(["show", "--state-root", str(state), "--resolution", "monthly"]) == 0
+    assert "No monthly nodes recorded yet." in capsys.readouterr().out
+    assert (
+        main(
+            [
+                "show",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "turn",
+                "--target-id",
+                "codex:w1",
+            ]
+        )
+        == 0
+    )
+    assert "User (verbatim):" in capsys.readouterr().out
+    assert (
+        main(
+            [
+                "show",
+                "--state-root",
+                str(state),
+                "--resolution",
+                "session",
+                "--node-id",
+                "session:codex:w1",
+                "--window",
+                "1",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert len(json.loads(capsys.readouterr().out)) == 1
+
+    # CLI rules list (text + json)
+    assert main(["rules", "list", "--state-root", str(state)]) == 0
+    capsys.readouterr()
+    assert main(["rules", "list", "--state-root", str(state), "--json"]) == 0
+    assert isinstance(json.loads(capsys.readouterr().out), list)
+
+    # CLI scan with empty antigravity/pi/opencode roots
+    empty_dir = tmp_path / "empty_src"
+    empty_dir.mkdir()
+    assert (
+        main(
+            [
+                "scan",
+                "--state-root",
+                str(state),
+                "--antigravity-root",
+                str(empty_dir),
+                "--pi-root",
+                str(empty_dir),
+                "--opencode-db",
+                str(empty_dir / "missing.db"),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
