@@ -2536,3 +2536,124 @@ def test_slice9_final_100(tmp_path: Path, monkeypatch, capsys) -> None:
         InventoryLedger, "pending_work", lambda self: {"pending_days": ["2099-01-01"]}
     )
     assert refiner.step_days() == 0
+
+
+# --- Externalized resolution-aware distillation prompts (task 261220) ---
+
+
+def test_prompts_bundled_normalization_unknown() -> None:
+    from transcript_tree.prompts import resolve_prompt
+
+    for res in ("turn", "session", "day", "weekly", "monthly"):
+        canon, tier, text = resolve_prompt(res)
+        assert canon == res
+        assert tier == "bundled"
+        assert text.strip()
+
+    # Legacy 'group' normalizes to 'day'.
+    assert resolve_prompt("group")[0] == "day"
+
+    # Unknown resolution raises FileNotFoundError.
+    with pytest.raises(FileNotFoundError):
+        resolve_prompt("bogus")
+
+
+def test_prompts_tier_precedence_fallback(tmp_path: Path) -> None:
+    from transcript_tree.prompts import resolve_prompt
+
+    cli_dir = tmp_path / "cli"
+    env_dir = tmp_path / "env"
+    xdg_dir = tmp_path / "xdg"
+    for d in (cli_dir, env_dir, xdg_dir):
+        d.mkdir()
+    (cli_dir / "day.md").write_text("CLI DAY", encoding="utf-8")
+    (env_dir / "day.md").write_text("ENV DAY", encoding="utf-8")
+    (xdg_dir / "day.md").write_text("XDG DAY", encoding="utf-8")
+    tiers = {"prompts_dir": str(cli_dir), "env_dir": str(env_dir), "xdg_dir": str(xdg_dir)}
+
+    # All tiers provide day.md -> cli (first tier) wins.
+    assert resolve_prompt("day", **tiers) == ("day", "cli", "CLI DAY")
+
+    # cli missing day.md -> env wins (is_file False, then True).
+    (cli_dir / "day.md").unlink()
+    assert resolve_prompt("day", **tiers) == ("day", "env", "ENV DAY")
+
+    # cli + env missing -> xdg wins.
+    (env_dir / "day.md").unlink()
+    assert resolve_prompt("day", **tiers) == ("day", "xdg", "XDG DAY")
+
+    # No tier provides day.md -> bundled fallthrough despite dirs present.
+    (xdg_dir / "day.md").unlink()
+    canon, tier, text = resolve_prompt("day", **tiers)
+    assert (canon, tier) == ("day", "bundled") and text.strip()
+
+    # Partial override: only xdg provides turn.md while cli/env lack it.
+    (xdg_dir / "turn.md").write_text("XDG TURN", encoding="utf-8")
+    assert resolve_prompt("turn", **tiers) == ("turn", "xdg", "XDG TURN")
+
+
+def test_prompts_env_dirs_and_load_prompt(tmp_path: Path, monkeypatch) -> None:
+    from transcript_tree.prompts import load_prompt, resolve_prompt_env
+
+    # Both ENV_PROMPTS_DIR and XDG_CONFIG_HOME set; env tier wins for day.
+    env_dir = tmp_path / "envprompts"
+    env_dir.mkdir()
+    (env_dir / "day.md").write_text("ENVVAR DAY", encoding="utf-8")
+    xdg_home = tmp_path / "xdgcfg"
+    xdg_home.mkdir()
+    monkeypatch.setenv("TRANSCRIPT_TREE_PROMPTS_DIR", str(env_dir))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_home))
+    assert resolve_prompt_env("day") == ("day", "env", "ENVVAR DAY")
+    assert load_prompt("day") == "ENVVAR DAY"
+
+    # CLI prompts_dir outranks the env-var tier.
+    cli_dir = tmp_path / "cli"
+    cli_dir.mkdir()
+    (cli_dir / "day.md").write_text("CLI WINS", encoding="utf-8")
+    assert load_prompt("day", prompts_dir=str(cli_dir)) == "CLI WINS"
+
+    # ENV_PROMPTS_DIR unset; XDG tier is used.
+    monkeypatch.delenv("TRANSCRIPT_TREE_PROMPTS_DIR")
+    xdg_prompts = xdg_home / "transcript-tree" / "prompts"
+    xdg_prompts.mkdir(parents=True)
+    (xdg_prompts / "day.md").write_text("XDG HOME DAY", encoding="utf-8")
+    assert resolve_prompt_env("day") == ("day", "xdg", "XDG HOME DAY")
+
+    # XDG_CONFIG_HOME unset -> Path.home() fallback; fake empty home -> bundled.
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fakehome")
+    canon, tier, text = resolve_prompt_env("day")
+    assert canon == "day"
+    assert tier == "bundled"
+    assert "cross-session arc" in text
+
+
+def test_cli_render_prompt(tmp_path: Path, monkeypatch, capsys) -> None:
+    state = tmp_path / "state"
+    # Neutralize override tiers so bundled results are deterministic.
+    monkeypatch.delenv("TRANSCRIPT_TREE_PROMPTS_DIR", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "emptyxdg"))
+
+    # Raw bundled render.
+    assert main(["render-prompt", "--state-root", str(state), "--resolution", "day"]) == 0
+    assert "cross-session arc" in capsys.readouterr().out
+
+    # group normalizes to day; --json exposes resolution/tier/text.
+    json_args = ["render-prompt", "--state-root", str(state), "--resolution", "group", "--json"]
+    assert main(json_args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["resolution"] == "day"
+    assert payload["tier"] == "bundled"
+    assert payload["text"].strip()
+
+    # Unknown resolution -> rc 1 with a stderr message.
+    assert main(["render-prompt", "--state-root", str(state), "--resolution", "bogus"]) == 1
+    assert "unknown resolution" in capsys.readouterr().err
+
+    # --prompts-dir override wins over bundled.
+    cli_dir = tmp_path / "cli"
+    cli_dir.mkdir()
+    (cli_dir / "day.md").write_text("CLI RENDER", encoding="utf-8")
+    override_args = ["render-prompt", "--state-root", str(state), "--resolution", "day"]
+    assert main(override_args + ["--prompts-dir", str(cli_dir)]) == 0
+    assert capsys.readouterr().out.strip() == "CLI RENDER"

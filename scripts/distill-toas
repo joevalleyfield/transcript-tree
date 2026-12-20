@@ -14,6 +14,8 @@ state_root="${TRANSCRIPT_TREE_STATE_ROOT:-$HOME/.local/state/transcript-tree}"
 toas_config_file="${TRANSCRIPT_TREE_TOAS_CONFIG:-}"
 targets="${TRANSCRIPT_TREE_TOAS_TARGETS:-}"
 allow_fallback="${TRANSCRIPT_TREE_ALLOW_FALLBACK:-0}"
+prompts_dir=""
+dry_run_prompt=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,12 +47,21 @@ while [ $# -gt 0 ]; do
       fi
       shift 2
       ;;
+    --prompts-dir)
+      prompts_dir="$2"
+      shift 2
+      ;;
+    --dry-run-prompt)
+      dry_run_prompt="$2"
+      shift 2
+      ;;
     --allow-fallback)
       allow_fallback=1
       shift
       ;;
     --help|-h)
-      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|day|group|weekly|monthly] [--toas-config-file PATH] [--targets LIST] [--allow-fallback]"
+      echo "Usage: $0 [--count N] [--state-root PATH] [--scan-interval SEC] [--stage auto|turn|session|day|group|weekly|monthly] [--toas-config-file PATH] [--targets LIST] [--prompts-dir PATH] [--allow-fallback]"
+      echo "       $0 --dry-run-prompt RESOLUTION [--prompts-dir PATH]"
       exit 0
       ;;
     *)
@@ -59,6 +70,12 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ -n "$dry_run_prompt" ]; then
+  render_args=(render-prompt --resolution "$dry_run_prompt")
+  if [ -n "$prompts_dir" ]; then render_args+=(--prompts-dir "$prompts_dir"); fi
+  exec transcript-tree "${render_args[@]}"
+fi
 
 toas_config_file_abs=""
 effective_toas_config=""
@@ -289,10 +306,19 @@ for w in wins:
     iter_start=$(date +%s)
     sess="/tmp/toas-distill-$$-$i.md"
 
+    res=$(printf '%s' "$win" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("resolution", ""))')
+    render_args=(render-prompt --resolution "$res")
+    if [ -n "$prompts_dir" ]; then render_args+=(--prompts-dir "$prompts_dir"); fi
+    prompt_text=$(transcript-tree "${render_args[@]}") || {
+      echo "Failed to resolve distillation prompt for resolution '${res}.'" >&2
+      exit 1
+    }
+
     python3 -c '
 import json, sys
 w = json.loads(sys.argv[1])
 sys_seed = sys.argv[3]
+prompt_text = sys.argv[4]
 # Neutralize literal TOAS/tool_call markers inside quoted data so the model treats them as inert text.
 payload_str = (
     json.dumps(w, indent=2)
@@ -306,13 +332,12 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
     f.write(
         "## TOAS:USER\n"
         "[transcript-tree:distillation]\n"
-        "Distill this single bounded window into 1-3 concise factual sentences "
-        "(what was asked, what changed or was decided, and key files/tools). "
-        "Reply with ONLY plain prose summary text.\n\n"
+        + prompt_text.rstrip()
+        + "\n\n"
         + payload_str
         + "\n"
     )
-' "$win" "$sess" "$system_seed"
+' "$win" "$sess" "$system_seed" "$prompt_text"
     t2=$(now_s)
 
     summary=""

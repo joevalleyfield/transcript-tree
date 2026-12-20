@@ -19,6 +19,7 @@ from transcript_tree.adapters import (
 )
 from transcript_tree.ledger import InventoryLedger
 from transcript_tree.models import DayBoundaryConfig, normalize_resolution
+from transcript_tree.prompts import resolve_prompt_env
 from transcript_tree.refinement import (
     ExtractiveSummarizer,
     ProgressiveRefiner,
@@ -90,6 +91,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_next.add_argument("--batch-size", type=int, default=8)
     p_next.add_argument("--max-chars", type=int, default=4000)
     p_next.add_argument("--limit", type=int, default=1)
+
+    p_render = sub.add_parser(
+        "render-prompt",
+        help="Render the effective distillation prompt for a resolution (offline)",
+    )
+    p_render.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_render.add_argument("--resolution", required=True)
+    p_render.add_argument(
+        "--prompts-dir",
+        default=None,
+        help="Directory of override prompt files (highest-precedence tier)",
+    )
+    p_render.add_argument("--json", action="store_true")
 
     p_rec = sub.add_parser("record-node", help="Persist a distilled node and advance watermark")
     p_rec.add_argument("--state-root", type=Path, default=_default_state_root())
@@ -365,6 +379,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_chars=args.max_chars,
         )
         print(json.dumps(window, indent=2))
+        return 0
+
+    if args.command == "render-prompt":
+        try:
+            canon, tier, text = resolve_prompt_env(args.resolution, prompts_dir=args.prompts_dir)
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps({"resolution": canon, "tier": tier, "text": text}, indent=2))
+        else:
+            print(text, end="")
         return 0
 
     if args.command == "record-node":

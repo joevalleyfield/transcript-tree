@@ -20,7 +20,10 @@ provenance only and never recursively summarize this session.
    `transcript-tree record-node`, and stop or continue only within your step
    budget.
 3. **Preserve provenance & intent:** Keep concrete file paths, decisions,
-   discarded directions, and open questions; drop tool-output noise.
+   discarded directions, and open questions; drop tool-output noise. The
+   per-resolution prompts externalized in `transcript_tree/prompts/` already
+   encode this — render the active prompt with
+   `transcript-tree render-prompt --resolution <resolution>` and follow it.
 
 ## Procedure
 
@@ -33,14 +36,21 @@ provenance only and never recursively summarize this session.
    If `status` is `"idle"`, stop.
 
 2. Distill `payload` using `context` (preceding turn summaries or prior
-   session/day summary):
-   - **`turn`:** 1–3 concise sentences capturing what was asked, what changed or
-     was decided, and any tools/files involved.
-   - **`session`:** Fold the new `turn` summaries onto `context` (the prior
-     session summary) into a cohesive narrative: starting point, key shifts,
-     landed artifacts, and next open question.
-   - **`day`:** Synthesize the `session` summaries in the day window into
-     a compact cross-session arc.
+   session/day summary), following the externalized prompt for the window's
+   `resolution`:
+
+   ```bash
+   transcript-tree render-prompt --resolution <resolution>
+   ```
+
+   The bundled prompt is the authoritative instruction; higher resolutions
+   (`session`/`day`/`weekly`/`monthly`) carry forward epistemic claims —
+   `decided`, `rejected`, `inferred`, `tentative`, `superseded`, `open` — as
+   `Claim [...]: <one clause>` lines, so a rejected direction is recorded as
+   rejected rather than compressed away. Inspect the rendered text before
+   relying on it, and override any resolution with `--prompts-dir` (or
+   `TRANSCRIPT_TREE_PROMPTS_DIR` / the XDG user dir) to iterate without editing
+   repo code.
 
 3. Persist the distilled node and advance the watermark:
 
