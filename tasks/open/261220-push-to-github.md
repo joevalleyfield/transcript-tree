@@ -8,7 +8,7 @@ keywords: github, remote, push, jj, git, gh, release
 Parent:
 Depends on:
 Blocks: 261220-decoupled-release-process (publish step only)
-Blocked by: operator decisions on owner, name, visibility, branch, LICENSE
+Blocked by: operator decisions on default branch name, repo description, and topics (owner, visibility, and LICENSE decided 2026-12-20)
 Related: 261220-decoupled-release-process
 
 # Push the repository to GitHub
@@ -24,12 +24,11 @@ owner chosen deliberately by the operator rather than guessed.
 
 ## Scope
 
-- Operator decisions first (NEEDS TIM - do not guess): GitHub owner
-  (personal joevalleyfield vs. an org), repo name (transcript-tree
-  presumed, confirm), visibility (public vs. private), default branch
-  name, repo description and topics, and LICENSE (no LICENSE file in
-  the tree; add one deliberately or record an explicit decision to
-  ship without one - do not auto-add a license).
+- Operator decisions recorded 2026-12-20: GitHub owner is personal
+  (joevalleyfield), the repo is public, and the LICENSE is MIT.
+  Still NEEDS TIM before any push: default branch name, repo
+  description, and topics. Repo name is transcript-tree (presumed
+  from the project; confirm in pre-flight).
 - Pre-flight, all recorded as evidence before any push:
   - Clean working copy: jj status and git status show no changes.
   - Branch and bookmark state: git branch --show-current and
@@ -60,8 +59,10 @@ owner chosen deliberately by the operator rather than guessed.
 
 ## Acceptance
 
-- Operator decisions (owner, name, visibility, branch, description,
-  LICENSE choice) recorded in the task before the push.
+- Operator decisions recorded before the push: personal owner
+  (joevalleyfield), public visibility, MIT LICENSE decided
+  2026-12-20; default branch name, description, and topics still
+  NEEDS TIM. Repo name transcript-tree confirmed in pre-flight.
 - Pre-flight evidence attached: jj/git status, branch/bookmark
   listing, .gitignore and git ls-files checks, secret-scan result.
 - origin remote configured and the full history pushed; remote HEAD
@@ -73,6 +74,7 @@ owner chosen deliberately by the operator rather than guessed.
 ## Evidence
 
 Verified (2026-12-20):
+- Operator decisions (2026-12-20): personal account (joevalleyfield), public repo, MIT license.
 - git remote -v and jj git remote list both empty: no remotes exist.
 - gh 2.108.0 logged in to github.com as joevalleyfield (keyring),
   Git operations protocol https, token scopes include repo and
