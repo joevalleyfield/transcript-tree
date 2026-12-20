@@ -7,7 +7,7 @@ name = "transcript-tree"
 version = "0.1.0"
 description = "Unified incremental transcript inventory and multi-resolution progressive refinement"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
@@ -29,7 +29,7 @@ addopts = [
   "--strict-markers",
   "--cov=transcript_tree",
   "--cov-report=term-missing:skip-covered",
-  "--cov-fail-under=93",
+  "--cov-fail-under=94",
 ]
 testpaths = ["tests"]
 
