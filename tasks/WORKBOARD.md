@@ -8,12 +8,14 @@
 <!-- WORKBOARD:OPEN:START -->
 - `261220-decoupled-release-process` - Add a plain-uv, path-free `scripts/release` (explicit version, `scripts/check` + `uv build` + wheel prompt verification, local annotated `vX.Y.Z` tag, opt-in push) plus `CHANGELOG.md` and portable README install, decoupled from Tim's machine and from PyPI by default.
 - `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (personal owner, public, MIT, default branch main, and topics decided 2026-12-20; description still NEEDS TIM); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, no force-push.
-- `261220-fts5-query-sanitization` - Sanitize raw `search` queries before FTS5 `MATCH` so hyphenated/dotted terms (e.g. `inventory.json`) return hits or a clean no-hit instead of an `OperationalError` traceback; add handler error handling and 100%-coverage tests.
+
 <!-- WORKBOARD:OPEN:END -->
 
 ## 2. Recent Closures
 
+- `261220-fts5-query-sanitization` — Sanitized raw `search` queries in `search.py` (`_sanitize_fts5_query`: quote each token/user phrase as an FTS5 phrase, `AND`-joined; punctuation-only tokens dropped, nothing searchable → clean no-hit) and added an `OperationalError` backstop in the `cli.py` search handler (stderr diagnostic, rc 1, no traceback); hyphenated/dotted terms now return hits or `No matching distilled nodes.`; added 3 tests and updated `SKILL.md` quoting guidance; verified `./scripts/check` passes at `100.00%` coverage (`51 passed`) and the installed binary against the scratch state root.
 - `261220-search-context-skill` - Added read-only `skills/transcript-tree-search/` skill (discover -> `show --node-id --window`, turn-only windows, citation format, guardrails) with every example verified against a seeded scratch state root; README install updated; FTS5 quoting gap filed as `261220-fts5-query-sanitization`.
+
 <!-- WORKBOARD:CLOSED:START -->
 - `261220-externalize-distillation-prompts` — Externalized the distillation prompt out of `scripts/distill-toas` into per-resolution files under `src/transcript_tree/prompts/` with a layered `prompts.py` loader (CLI `--prompts-dir` > `TRANSCRIPT_TREE_PROMPTS_DIR` > XDG > bundled, per-file fallback), added `transcript-tree render-prompt` and `distill-toas --dry-run-prompt` for offline prompt inspection, aligned `SKILL.md`, and kept `./scripts/check` at `100.00%` coverage (`48 passed`).
 - `261219-coverage-ratchet-to-100` — Ratcheted statement and branch coverage from `75%` to **`100.00%`** across all 9 modules (`1959` statements, `792` branches, `0` missed, `0` partial), bumped `requires-python = ">=3.11"` (dropping the 251-line fallback TOML parser in `toas_config.py`), and enforced `--cov-fail-under=100` in `pyproject.toml`; verified `./scripts/check` passes (`44 passed`, `100.00%` coverage).

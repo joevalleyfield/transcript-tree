@@ -37,12 +37,14 @@ uncommon nouns. Query the rollups first - `--resolution session` or
 `--resolution day` is cheaper and keeps this session's context small;
 drop to `turn` only when you need the exact wording.
 
-Quote any term containing a hyphen or a dot as an FTS5 phrase, e.g.
-`transcript-tree search '"zzz-no-such-term"' --discover`. Unquoted,
-`inventory.json` and `zzz-no-such-term` crash the FTS5 query parser
-with a traceback (exit 1), which is not a no-hit. (Tracked in
-`261220-fts5-query-sanitization`.) A plain no-hit prints
-`No matching distilled nodes.` and exits 0.
+Hyphenated and dotted terms need no quoting: `transcript-tree search
+inventory.json --discover` and `transcript-tree search
+zzz-no-such-term --discover` are both handled (the CLI quotes each
+term as an FTS5 phrase before querying). A plain no-hit prints
+`No matching distilled nodes.` and exits 0. Use quotes only to search
+for a multi-word phrase in order, e.g. `transcript-tree search
+'"timeout behavior"' --discover`.
+
 
 ### 2. Discover cheaply
 

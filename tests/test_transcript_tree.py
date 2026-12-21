@@ -2673,3 +2673,159 @@ def test_cli_render_prompt(tmp_path: Path, monkeypatch, capsys) -> None:
     (cli_dir / "day.md").write_text("   \n\t", encoding="utf-8")
     assert main(override_args + ["--prompts-dir", str(cli_dir)]) == 1
     assert "prompt file is empty" in capsys.readouterr().err
+
+
+def test_sanitize_fts5_query() -> None:
+    """Sanitizer quotes every term/phrase and drops non-alphanumeric units."""
+    from transcript_tree.search import _sanitize_fts5_query
+
+    assert _sanitize_fts5_query("timeout") == '"timeout"'
+    assert _sanitize_fts5_query("inventory.json") == '"inventory.json"'
+    assert _sanitize_fts5_query("zzz-no-such-term") == '"zzz-no-such-term"'
+    assert _sanitize_fts5_query("timeout retry") == '"timeout" AND "retry"'
+    assert _sanitize_fts5_query('"timeout behavior"') == '"timeout behavior"'
+    assert _sanitize_fts5_query('"timeout behavior" retry') == '"timeout behavior" AND "retry"'
+    # Stray quotes never break out of a phrase: the input splits into a
+    # quoted span and a bare token, and both end up quoted.
+    assert _sanitize_fts5_query('"weird"quote"') == '"weird" AND "quote"'
+
+    # Punctuation-only tokens carry no searchable text.
+    assert _sanitize_fts5_query("- .") is None
+    assert _sanitize_fts5_query("  ") is None
+    assert _sanitize_fts5_query('""') is None
+    # FTS5 operators are neutralized: they become literal phrase text.
+    assert _sanitize_fts5_query("timeout OR retry") == '"timeout" AND "OR" AND "retry"'
+    assert _sanitize_fts5_query("timeout*") == '"timeout*"'
+
+
+def _seed_fts5_sanitization_fixture(tmp_path: Path) -> Path:
+    """Seed a state root with nodes containing dotted/hyphenated terms."""
+    from transcript_tree.models import SummaryNode
+
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    ledger.init()
+    ledger.save_node(
+        SummaryNode(
+            node_id="turn:demo:0",
+            resolution="turn",
+            target_id="demo",
+            start_turn=0,
+            end_turn=0,
+            text="The inventory.json ledger recorded a timeout-retry failure.",
+            user_text="Why did inventory.json fail?",
+            source_timestamp="2026-12-20T10:00:00Z",
+        )
+    )
+    ledger.save_node(
+        SummaryNode(
+            node_id="turn:demo:1",
+            resolution="turn",
+            target_id="demo",
+            start_turn=1,
+            end_turn=1,
+            text="The retry loop timed out after a long timeout behavior.",
+            user_text="Confirm the retry behavior",
+            source_timestamp="2026-12-20T10:01:00Z",
+        )
+    )
+    return state
+
+
+def test_fts5_query_sanitization_search_and_discover(tmp_path: Path, capsys) -> None:
+    """Hyphenated/dotted/malformed queries return hits or a clean no-hit."""
+    from transcript_tree.search import discover_nodes, rebuild_search_index, search_nodes
+
+    state = _seed_fts5_sanitization_fixture(tmp_path)
+    rebuild_search_index(InventoryLedger(state))
+
+    # Dotted term: hits the node whose text mentions inventory.json.
+    hits = search_nodes(InventoryLedger(state), "inventory.json")
+    assert [h["node_id"] for h in hits] == ["turn:demo:0"]
+    disc = discover_nodes(InventoryLedger(state), "inventory.json")
+    assert [h["node_id"] for h in disc] == ["turn:demo:0"]
+    assert "inventory" in disc[0]["snippet"].lower()
+
+    # Hyphenated term tokenizes through unicode61 and matches the text.
+    assert [h["node_id"] for h in search_nodes(InventoryLedger(state), "timeout-retry")] == [
+        "turn:demo:0"
+    ]
+
+    # Multi-term queries are ANDed phrases.
+    assert [h["node_id"] for h in search_nodes(InventoryLedger(state), "inventory.json retry")] == [
+        "turn:demo:0"
+    ]
+
+    # User-supplied quoted phrases still work as phrases.
+    assert [h["node_id"] for h in discover_nodes(InventoryLedger(state), '"timeout behavior"')] == [
+        "turn:demo:1"
+    ]
+    assert search_nodes(InventoryLedger(state), '"behavior timeout"') == []
+
+    # Unknown hyphenated/dotted terms are clean no-hits, not tracebacks.
+    assert search_nodes(InventoryLedger(state), "zzz-no-such-term") == []
+    assert discover_nodes(InventoryLedger(state), "zzz-no-such-term") == []
+    assert search_nodes(InventoryLedger(state), "nope.notreal") == []
+    assert discover_nodes(InventoryLedger(state), "nope.notreal") == []
+
+    # Malformed queries that carry no searchable text return no hits.
+    assert search_nodes(InventoryLedger(state), "- .") == []
+    assert discover_nodes(InventoryLedger(state), '""') == []
+    assert search_nodes(InventoryLedger(state), "   ") == []
+
+    # FTS5 operators are neutralized: "OR" is now a literal phrase term,
+    # so the AND of all three phrases matches nothing.
+    assert search_nodes(InventoryLedger(state), "inventory OR retry") == []
+
+    # CLI: previously crashing queries now exit 0 with the no-hit line.
+    assert main(["search", "zzz-no-such-term", "--state-root", str(state), "--discover"]) == 0
+    assert capsys.readouterr().out.strip() == "No matching distilled nodes."
+    assert main(["search", "inventory.json", "--state-root", str(state), "--discover"]) == 0
+    disc_out = capsys.readouterr().out
+    assert "turn:demo:0" in disc_out
+    assert main(["search", "inventory.json", "--state-root", str(state), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["node_id"] == "turn:demo:0"
+
+
+def test_search_cli_operational_error_backstop(tmp_path: Path, capsys, monkeypatch) -> None:
+    """An OperationalError from the index surfaces as stderr + rc 1, not a traceback."""
+    import sqlite3
+
+    from transcript_tree import cli as cli_module
+    from transcript_tree.models import SummaryNode
+    from transcript_tree.search import rebuild_search_index
+
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    ledger.init()
+    ledger.save_node(
+        SummaryNode(
+            node_id="turn:demo:0",
+            resolution="turn",
+            target_id="demo",
+            start_turn=0,
+            end_turn=0,
+            text="seed",
+            user_text="seed",
+            source_timestamp="2026-12-20T10:00:00Z",
+        )
+    )
+    rebuild_search_index(ledger)
+
+    def boom(*args, **kwargs):
+        raise sqlite3.OperationalError('fts5: syntax error near "."')
+
+    monkeypatch.setattr(cli_module, "discover_nodes", boom)
+
+    assert main(["search", "inventory.json", "--state-root", str(state), "--discover"]) == 1
+    err = capsys.readouterr().err
+    assert "fts5: syntax error" in err
+    assert "Simplify the query" in err
+    assert "Traceback" not in err
+
+    monkeypatch.setattr(cli_module, "search_nodes", boom)
+
+    assert main(["search", "inventory.json", "--state-root", str(state)]) == 1
+    err = capsys.readouterr().err
+    assert "fts5: syntax error" in err
+    assert "Traceback" not in err

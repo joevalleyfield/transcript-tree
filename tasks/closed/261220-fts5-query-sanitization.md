@@ -68,3 +68,31 @@ InventoryLedger.save_node:
   discover_nodes (lines 145-228) bind the raw query as the MATCH
   parameter with no sanitization; cli.py search handler (lines
   471-530) has no OperationalError handling.
+
+## Resolution (2026-12-20)
+
+Behavior decided (cycle): sanitize in `search.py` with
+`_sanitize_fts5_query` — every whitespace-separated token and every
+user-supplied quoted phrase becomes a quoted FTS5 phrase, joined with
+`AND`; punctuation-only tokens are dropped and a query with nothing
+searchable returns `[]` (a clean no-hit). Quoting the phrase lets the
+`unicode61` tokenizer split `inventory.json` / `zzz-no-such-term` into
+terms instead of the FTS5 parser treating `.` / `-` as operators; user
+quotes are preserved as phrases, and operators such as `OR` / `*` are
+neutralized as literal phrase text. Ranking, snippets, and
+one-per-target discover grouping are unchanged. As a backstop, the
+`search` handler in `cli.py` catches `sqlite3.OperationalError` and
+prints an actionable stderr diagnostic with exit 1 instead of a
+traceback.
+
+Tests added to `tests/test_transcript_tree.py`:
+`test_sanitize_fts5_query`, `test_fts5_query_sanitization_search_and_discover`
+(both `search_nodes` and `discover_nodes`, plus CLI), and
+`test_search_cli_operational_error_backstop`. `./scripts/check`
+passes at 100% coverage (51 passed). Installed binary verified
+against the scratch state root: `search inventory.json --discover`
+returns a hit (node=turn:demo-session:1) and `search
+zzz-no-such-term` (both paths) prints "No matching distilled
+nodes." with rc 0. `SKILL.md` quoting guidance updated: hyphens/dots
+need no quoting; quotes only preserve multi-word phrase order.
+

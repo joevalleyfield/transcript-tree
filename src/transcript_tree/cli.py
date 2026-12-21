@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -470,17 +471,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "search":
         resolved_res = normalize_resolution(args.resolution) if args.resolution else None
-        if args.discover:
-            hits = discover_nodes(
-                ledger,
-                args.query,
-                resolution=resolved_res,
-                source_kind=args.source_kind,
-                since=args.since,
-                until=args.until,
-                limit=args.limit,
-                snippet_tokens=args.snippet_tokens,
+        try:
+            if args.discover:
+                hits = discover_nodes(
+                    ledger,
+                    args.query,
+                    resolution=resolved_res,
+                    source_kind=args.source_kind,
+                    since=args.since,
+                    until=args.until,
+                    limit=args.limit,
+                    snippet_tokens=args.snippet_tokens,
+                )
+            else:
+                hits = search_nodes(
+                    ledger,
+                    args.query,
+                    resolution=resolved_res,
+                    source_kind=args.source_kind,
+                    since=args.since,
+                    until=args.until,
+                    limit=args.limit,
+                )
+        except sqlite3.OperationalError as exc:
+            print(
+                f"error: search query rejected by the FTS5 index: {exc}. "
+                "Simplify the query to plain terms or a quoted phrase, e.g. "
+                f'`search "{args.query}"` or `search --discover <term>`.',
+                file=sys.stderr,
             )
+            return 1
+        if args.discover:
             if args.json:
                 print(json.dumps(hits, indent=2))
             elif not hits:
@@ -496,15 +517,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"**[{hit['match_field']}]** {hit['snippet']}")
                     print()
             return 0
-        hits = search_nodes(
-            ledger,
-            args.query,
-            resolution=resolved_res,
-            source_kind=args.source_kind,
-            since=args.since,
-            until=args.until,
-            limit=args.limit,
-        )
         if args.json:
             print(json.dumps(hits, indent=2))
         elif not hits:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,37 @@ from transcript_tree.ledger import InventoryLedger
 from transcript_tree.models import normalize_resolution
 
 _RESOLUTIONS = ("turn", "session", "day", "weekly", "monthly")
+
+# Matches a user-supplied quoted phrase ("...") or a single whitespace-free
+# token. Everything else (operators, column filters, NEAR, prefixes, ...)
+# is neutralized rather than forwarded to the FTS5 parser.
+_QUERY_TOKEN_RE = re.compile(r'"([^"]*)"|(\S+)')
+
+
+def _quote_fts5_phrase(token: str) -> str:
+    """Quote *token* as an FTS5 phrase, stripping any stray double quotes."""
+    return f'"{token.replace(chr(34), "")}"'
+
+
+def _sanitize_fts5_query(query: str) -> str | None:
+    """Convert a user query into a safe FTS5 MATCH expression.
+
+    Each whitespace-separated token (and each user-supplied quoted phrase)
+    becomes a quoted phrase, so hyphens and dots inside terms such as
+    ``inventory.json`` or ``zzz-no-such-term`` tokenize through the
+    ``unicode61`` tokenizer instead of being parsed as FTS5 operators.
+    Tokens with no alphanumeric characters (``-``, ``.``, ``"``) are
+    dropped. Returns ``None`` when nothing searchable remains.
+    """
+    phrases = []
+    for quoted, bare in _QUERY_TOKEN_RE.findall(query):
+        token = quoted or bare
+        if not any(ch.isalnum() for ch in token):
+            continue
+        phrases.append(_quote_fts5_phrase(token))
+    if not phrases:
+        return None
+    return " AND ".join(phrases)
 
 
 def _index_path(ledger: InventoryLedger) -> Path:
@@ -94,8 +126,13 @@ def search_nodes(
     if not db_path.exists():
         rebuild_search_index(ledger)
 
+    safe_query = _sanitize_fts5_query(query)
+    if safe_query is None:
+        return []
+
     clauses = ["nodes_fts MATCH ?"]
-    params: list[Any] = [query]
+    params: list[Any] = [safe_query]
+
     if resolution:
         canonical = normalize_resolution(resolution)
         if canonical == "day":
@@ -158,8 +195,13 @@ def discover_nodes(
     if not db_path.exists():
         rebuild_search_index(ledger)
 
+    safe_query = _sanitize_fts5_query(query)
+    if safe_query is None:
+        return []
+
     clauses = ["nodes_fts MATCH ?"]
-    params: list[Any] = [query]
+    params: list[Any] = [safe_query]
+
     if resolution:
         canonical = normalize_resolution(resolution)
         if canonical == "day":
