@@ -7,7 +7,8 @@
 
 <!-- WORKBOARD:OPEN:START -->
 - `261220-decoupled-release-process` - Add a plain-uv, path-free `scripts/release` (explicit version, `scripts/check` + `uv build` + wheel prompt verification, local annotated `vX.Y.Z` tag, opt-in push) plus `CHANGELOG.md` and portable README install, decoupled from Tim's machine and from PyPI by default.
-- `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (personal owner, public, MIT, default branch main, and topics decided 2026-12-20; description still NEEDS TIM); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, no force-push.
+- `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (all decisions recorded 2026-12-20: personal owner, public, MIT, default branch main, topics, description); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, then create + push, no force-push.
+
 
 <!-- WORKBOARD:OPEN:END -->
 

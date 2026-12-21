@@ -8,7 +8,8 @@ keywords: github, remote, push, jj, git, gh, release
 Parent:
 Depends on:
 Blocks: 261220-decoupled-release-process (publish step only)
-Blocked by: operator decision on repo description (topics, owner, visibility, LICENSE, and default branch decided 2026-12-20)
+Blocked by:
+
 Related: 261220-decoupled-release-process
 
 # Push the repository to GitHub
@@ -26,8 +27,11 @@ owner chosen deliberately by the operator rather than guessed.
 
 - Operator decisions recorded 2026-12-20: GitHub owner is personal
   (joevalleyfield), the repo is public, the LICENSE is MIT, and the
-  default branch is main. Still NEEDS TIM before any push: repo
-  description. Topics decided 2026-12-20: transcripts,
+  default branch is main. Repo description decided 2026-12-20
+  (21:51 revision approved): "Incremental, multi-resolution
+  distillation and search for session transcripts across TOAS, Codex,
+  Claude Code, pi, and OpenCode." Topics decided 2026-12-20: transcripts,
+
   summarization, progressive-refinement, fts5, sqlite, python,
   jj, toas, agent-system. Decided (cycle): agent-system over
   harness - it signals compatibility with agent systems without
@@ -66,9 +70,12 @@ owner chosen deliberately by the operator rather than guessed.
 
 - Operator decisions recorded before the push: personal owner
   (joevalleyfield), public visibility, MIT LICENSE, and default
-  branch main decided 2026-12-20; description still
-  NEEDS TIM, topics decided 2026-12-20. Repo name transcript-tree
-  confirmed in pre-flight.
+  branch main decided 2026-12-20; description decided 2026-12-20
+  ("Incremental, multi-resolution distillation and search for session
+  transcripts across TOAS, Codex, Claude Code, pi, and OpenCode.");
+  topics decided 2026-12-20. Repo name transcript-tree confirmed in
+  pre-flight.
+
   A main jj bookmark/git branch is created at the pushed tip
   (none exists yet: jj bookmark list is empty and git HEAD is
   detached).
@@ -86,6 +93,8 @@ Verified (2026-12-20):
 - Operator decisions (2026-12-20): personal account (joevalleyfield), public repo, MIT license.
 - Operator decision (2026-12-20): default branch is main.
 - Operator decision (2026-12-20): topics are transcripts, summarization, progressive-refinement, fts5, sqlite, python, jj, toas, agent-system.
+- Operator decision (2026-12-20): repo description is "Incremental, multi-resolution distillation and search for session transcripts across TOAS, Codex, Claude Code, pi, and OpenCode." (the 21:51 revision from session-261220-1224-open-next-tasks.md, approved after being deferred at 21:58).
+
 - jj bookmark list returned no bookmarks and git branch shows detached HEAD (* (no branch)) on 2026-12-20, so pre-flight must create a main bookmark/branch at the pushed tip.
 - git remote -v and jj git remote list both empty: no remotes exist.
 - gh 2.108.0 logged in to github.com as joevalleyfield (keyring),
