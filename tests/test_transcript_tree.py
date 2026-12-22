@@ -2829,3 +2829,91 @@ def test_search_cli_operational_error_backstop(tmp_path: Path, capsys, monkeypat
     err = capsys.readouterr().err
     assert "fts5: syntax error" in err
     assert "Traceback" not in err
+
+
+def test_extract_claims_and_cli(tmp_path: Path, capsys) -> None:
+    from transcript_tree.models import SummaryNode
+    from transcript_tree.search import extract_claims
+
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    ledger.init()
+    ledger.save_node(
+        SummaryNode(
+            node_id="day:2026-12-20",
+            resolution="day",
+            target_id="2026-12-20",
+            start_turn=0,
+            end_turn=0,
+            text=(
+                "Day arc.\n"
+                "Claim decided: keep the shared journal.\n"
+                "Claim [rejected]: drop the extra lock protocol.\n"
+                "Claim bogus: ignore unknown status.\n"
+            ),
+            source_timestamp="2026-12-20T23:00:00Z",
+        )
+    )
+    ledger.save_node(
+        SummaryNode(
+            node_id="weekly:2026-W52",
+            resolution="weekly",
+            target_id="2026-W52",
+            start_turn=0,
+            end_turn=0,
+            text=(
+                "Weekly arc.\n"
+                "Claim decided: keep the shared journal.\n"
+                "Claim open: verify fresh-memory stall rate.\n"
+            ),
+            source_timestamp="2026-12-21T23:00:00Z",
+        )
+    )
+    ledger.save_node(
+        SummaryNode(
+            node_id="turn:demo:0",
+            resolution="turn",
+            target_id="demo",
+            start_turn=0,
+            end_turn=0,
+            text="Claim tentative: turn-only guess.\n",
+            source_timestamp="2026-12-21T10:00:00Z",
+        )
+    )
+
+    # Auto-builds search index when missing and deduplicates keeping newest node.
+    all_claims = extract_claims(ledger)
+    assert [(c["status"], c["node_id"]) for c in all_claims] == [
+        ("decided", "weekly:2026-W52"),
+        ("open", "weekly:2026-W52"),
+        ("rejected", "day:2026-12-20"),
+    ]
+
+    # Filtering by resolution (including legacy group->day), status, since, until, and limit.
+    filtered = extract_claims(
+        ledger,
+        resolutions=["group"],
+        statuses=["rejected", "decided"],
+        since="2026-12-20",
+        until="2026-12-20",
+        limit=1,
+    )
+    assert len(filtered) == 1
+    assert filtered[0]["status"] == "decided"
+    assert filtered[0]["node_id"] == "day:2026-12-20"
+
+    # CLI markdown output, JSON output, status filter, and empty result.
+    assert main(["claims", "--state-root", str(state)]) == 0
+    out = capsys.readouterr().out
+    assert "## open" in out
+    assert "## rejected" in out
+    assert "## decided" in out
+    assert "verify fresh-memory stall rate.  [weekly:2026-W52]" in out
+
+    assert main(["claims", "--state-root", str(state), "--status", "open", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data) == 1
+    assert data[0]["status"] == "open"
+
+    assert main(["claims", "--state-root", str(state), "--status", "observed"]) == 0
+    assert "No matching claims." in capsys.readouterr().out

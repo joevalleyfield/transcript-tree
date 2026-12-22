@@ -30,7 +30,13 @@ from transcript_tree.refinement import (
     record_node,
 )
 from transcript_tree.rules import NoiseRule, add_rule, load_rules
-from transcript_tree.search import discover_nodes, rebuild_search_index, search_nodes
+from transcript_tree.search import (
+    CLAIM_STATUSES,
+    discover_nodes,
+    extract_claims,
+    rebuild_search_index,
+    search_nodes,
+)
 
 
 def _default_state_root() -> Path:
@@ -167,6 +173,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Approximate token count for --discover match snippets",
     )
     p_search.add_argument("--json", action="store_true")
+
+    p_claims = sub.add_parser(
+        "claims",
+        help="List extracted epistemic Claim lines from distilled nodes",
+    )
+    p_claims.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_claims.add_argument(
+        "--resolution",
+        default="day,weekly,monthly",
+        help="Comma-separated resolutions (default: day,weekly,monthly)",
+    )
+    p_claims.add_argument(
+        "--status",
+        default=None,
+        help="Comma-separated claim statuses (e.g. open,rejected,tentative)",
+    )
+    p_claims.add_argument("--since", default=None, help="Filter source_timestamp >= YYYY-MM-DD")
+    p_claims.add_argument("--until", default=None, help="Filter source_timestamp <= YYYY-MM-DD")
+    p_claims.add_argument("--limit", type=int, default=50)
+    p_claims.add_argument("--json", action="store_true")
 
     p_rules = sub.add_parser("rules", help="Manage declarative noise/tim-text rules")
     rules_sub = p_rules.add_subparsers(dest="rules_command", required=True)
@@ -528,6 +554,35 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if hit["user_text"]:
                     print(f"**User:** {hit['user_text'][:200]}")
                 print(hit["text"])
+                print()
+        return 0
+
+    if args.command == "claims":
+        resolutions = [r.strip() for r in args.resolution.split(",") if r.strip()]
+        statuses = [s.strip() for s in args.status.split(",") if s.strip()] if args.status else None
+        claims = extract_claims(
+            ledger,
+            resolutions=resolutions,
+            statuses=statuses,
+            since=args.since,
+            until=args.until,
+            limit=args.limit,
+        )
+        if args.json:
+            print(json.dumps(claims, indent=2))
+        elif not claims:
+            print("No matching claims.")
+        else:
+            grouped: dict[str, list[dict[str, str]]] = {}
+            for item in claims:
+                grouped.setdefault(item["status"], []).append(item)
+            for status in CLAIM_STATUSES:
+                items = grouped.get(status)
+                if not items:
+                    continue
+                print(f"## {status}")
+                for item in items:
+                    print(f"- {item['claim']}  [{item['node_id']}]")
                 print()
         return 0
 

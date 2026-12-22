@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,19 @@ from transcript_tree.ledger import InventoryLedger
 from transcript_tree.models import normalize_resolution
 
 _RESOLUTIONS = ("turn", "session", "day", "weekly", "monthly")
+
+CLAIM_STATUSES = (
+    "open",
+    "tentative",
+    "rejected",
+    "superseded",
+    "decided",
+    "inferred",
+    "observed",
+)
+
+# Matches both `Claim decided: ...` and legacy `Claim [decided]: ...`.
+_CLAIM_LINE_RE = re.compile(r"(?m)^Claim\s+(?:\[([a-z]+)\]|([a-z]+)):\s*(.+?)\s*$")
 
 # Matches a user-supplied quoted phrase ("...") or a single whitespace-free
 # token. Everything else (operators, column filters, NEAR, prefixes, ...)
@@ -267,4 +281,78 @@ def discover_nodes(
         )
         if len(results) >= limit:
             break
+    return results
+
+
+def extract_claims(
+    ledger: InventoryLedger,
+    *,
+    resolutions: Sequence[str] | None = None,
+    statuses: Sequence[str] | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, str]]:
+    """Extract structured ``Claim <status>:`` lines from distilled nodes."""
+    db_path = _index_path(ledger)
+    if not db_path.exists():
+        rebuild_search_index(ledger)
+
+    target_res = (
+        [normalize_resolution(r) for r in resolutions]
+        if resolutions
+        else ["day", "weekly", "monthly"]
+    )
+    expanded_res: list[str] = []
+    for res in target_res:
+        expanded_res.append(res)
+        if res == "day":
+            expanded_res.append("group")
+
+    allowed_statuses = {s.lower() for s in statuses} if statuses else set(CLAIM_STATUSES)
+    placeholders = ", ".join("?" for _ in expanded_res)
+    clauses = [f"resolution IN ({placeholders})"]
+    params: list[Any] = list(expanded_res)
+
+    if since:
+        clauses.append("substr(source_timestamp, 1, 10) >= ?")
+        params.append(since)
+    if until:
+        clauses.append("substr(source_timestamp, 1, 10) <= ?")
+        params.append(until)
+
+    sql = (
+        "SELECT node_id, resolution, target_id, source_timestamp, text "
+        f"FROM nodes_fts WHERE {' AND '.join(clauses)} "
+        "ORDER BY source_timestamp DESC, node_id DESC"
+    )
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+    results: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for node_id, resolution, target_id, source_timestamp, text in rows:
+        for bracketed, bare, body in _CLAIM_LINE_RE.findall(text):
+            status = bracketed or bare
+            if status not in allowed_statuses or status not in CLAIM_STATUSES:
+                continue
+            key = (status, body.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(
+                {
+                    "status": status,
+                    "claim": body,
+                    "node_id": node_id,
+                    "resolution": resolution,
+                    "target_id": target_id,
+                    "source_timestamp": source_timestamp,
+                }
+            )
+            if len(results) >= limit:
+                return results
     return results
