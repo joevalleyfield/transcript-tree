@@ -6,5 +6,6 @@ preamble, bullets, or backticks around tags). Then append at most 10
 deduplicated claim lines preserving what was tried and rejected, what remains
 tentative, and what was superseded, using one of the statuses decided, rejected,
 inferred, tentative, superseded, open, or (only if surprising or diagnostic)
-observed:
-Claim open: whether fresh-memory automations reduce stall frequency long term.
+observed. Preserve why we hold each stance (test, file, commit, operator
+statement, or unverified) after "— basis:":
+Claim open: whether fresh-memory automations reduce stall frequency long term — basis: unverified hypothesis after replacing stalled Codex job.

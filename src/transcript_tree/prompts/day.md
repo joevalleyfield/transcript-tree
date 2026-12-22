@@ -5,6 +5,8 @@ hypotheses that recurred — they carry more signal than the winning path. Reply
 with plain text only (no headings, preamble, bullets, or backticks around tags).
 Then append at most 12 deduplicated claim lines using one of the statuses
 decided, rejected, inferred, tentative, superseded, open, or (only if surprising
-or diagnostic) observed — do not list routine execution counts or test runs:
-Claim rejected: dropped the extra lock protocol because scratch workspaces suffice.
+or diagnostic) observed — do not list routine execution counts or test runs.
+Preserve why we hold each stance (test, file, commit, operator statement, or
+unverified) after "— basis:":
+Claim rejected: dropped the extra lock protocol — basis: scratch workspaces already isolate overlaps (operator).
 Mark a claim superseded when a later session resolved or replaced it.

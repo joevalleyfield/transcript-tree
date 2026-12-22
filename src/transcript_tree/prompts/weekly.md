@@ -5,5 +5,6 @@ threads. Drop noise; keep provenance (files, tools). Reply with plain text only
 12 deduplicated claim lines carrying forward only what still matters next week
 — especially rejected approaches, tentative hypotheses, and superseded decisions
 — using one of the statuses decided, rejected, inferred, tentative, superseded,
-open, or (only if surprising or diagnostic) observed:
-Claim superseded: manual catchup checks replaced by the standing log/pending recipe.
+open, or (only if surprising or diagnostic) observed. Preserve why we hold each
+stance (test, file, commit, operator statement, or unverified) after "— basis:":
+Claim superseded: manual catchup checks replaced by the standing log/pending recipe — basis: catchup progressed after re-checking without intervention.
