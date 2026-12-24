@@ -297,6 +297,8 @@ def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
     current_created = ""
     assistant_parts: list[str] = []
     tools: list[str] = []
+    is_subagent = False
+    seen_session_meta = False
 
     def flush() -> None:
         if current_user is None:
@@ -321,7 +323,11 @@ def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
         etype = entry.get("type", "")
         payload = entry.get("payload") or {}
         ptype = payload.get("type", "")
-        if etype == "event_msg" and ptype == "user_message":
+        if etype == "session_meta" and not seen_session_meta:
+            seen_session_meta = True
+            source = payload.get("source")
+            is_subagent = isinstance(source, dict) and "subagent" in source
+        elif etype == "event_msg" and ptype == "user_message":
             flush()
             current_user = str(payload.get("message", "")).strip()
             current_created = str(entry.get("timestamp", ""))
@@ -333,6 +339,20 @@ def parse_codex_jsonl(path: Path) -> list[TurnRecord]:
                 continue
             flush()
             current_user = user_text
+            current_created = str(entry.get("timestamp", ""))
+            assistant_parts = []
+            tools = []
+        elif (
+            not is_subagent
+            and etype == "response_item"
+            and ptype == "function_call_output"
+            and payload.get("name") == "automation_run"
+        ):
+            auto_text = str(payload.get("output", "")).strip()
+            if not auto_text:
+                continue
+            flush()
+            current_user = auto_text
             current_created = str(entry.get("timestamp", ""))
             assistant_parts = []
             tools = []

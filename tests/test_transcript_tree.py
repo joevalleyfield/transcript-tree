@@ -528,6 +528,153 @@ def test_codex_auto_approval_traffic_is_recorded_but_not_queued(tmp_path: Path) 
     assert pending["summary"]["total_work_sessions"] == 0
 
 
+def test_codex_automation_run_parsed_and_subagent_rollouts_skipped(tmp_path: Path) -> None:
+    codex_dir = tmp_path / "codex"
+    codex_dir.mkdir()
+
+    # Root automation rollout: boilerplate-only user message + automation_run function_call_output
+    (codex_dir / "rollout-root-auto.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T05:56:58Z",
+                        "type": "session_meta",
+                        "payload": {"id": "root-1", "source": "vscode"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T05:56:58Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call_output",
+                            "name": "automation_run",
+                            "output": "   ",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T05:56:59Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call_output",
+                            "name": "automation_run",
+                            "output": "Automation: TOAS PM-engineering cycle\nRun one cycle.",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T05:57:00Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [
+                                {"type": "input_text", "text": "# AGENTS.md instructions\n..."},
+                                {
+                                    "type": "input_text",
+                                    "text": "<environment_context>...</environment_context>",
+                                },
+                            ],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T05:57:05Z",
+                        "type": "response_item",
+                        "payload": {"type": "custom_tool_call", "name": "exec"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T05:58:00Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": "Completed cycle and committed 0b9393d0.",
+                                }
+                            ],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Forked subagent rollout: first session_meta marks subagent, even if parent's session_meta
+    # and automation_run are replayed later in the same JSONL.
+    (codex_dir / "rollout-subagent-fork.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T06:01:01Z",
+                        "type": "session_meta",
+                        "payload": {
+                            "id": "sub-1",
+                            "source": {
+                                "subagent": {
+                                    "thread_spawn": {"parent_thread_id": "root-1", "depth": 1}
+                                }
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T06:01:01Z",
+                        "type": "session_meta",
+                        "payload": {"id": "root-1", "source": "vscode"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T06:01:02Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call_output",
+                            "name": "automation_run",
+                            "output": "Automation: TOAS PM-engineering cycle\nRun one cycle.",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-22T06:02:00Z",
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Subagent summary."}],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sessions, turns = discover_codex_sessions(codex_dir)
+    assert [s.session_id for s in sessions] == ["codex:rollout-root-auto"]
+    assert sessions[0].session_kind == "work"
+    root_turns = turns["codex:rollout-root-auto"]
+    assert len(root_turns) == 1
+    assert root_turns[0].user_text == "Automation: TOAS PM-engineering cycle\nRun one cycle."
+    assert root_turns[0].assistant_text == "Completed cycle and committed 0b9393d0."
+    assert root_turns[0].tool_names == ("exec",)
+
+
 def test_chatgpt_export_adapter(tmp_path: Path) -> None:
     export_dir = tmp_path / "chatgpt-export"
     export_dir.mkdir()
