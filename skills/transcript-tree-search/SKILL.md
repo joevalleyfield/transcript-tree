@@ -1,6 +1,6 @@
 ---
 name: transcript-tree-search
-description: Read-only recall over distilled transcript-tree nodes for active sessions. Discovers prior decisions and context with `search --discover`, expands narrowly with `show --node-id --window` (turn-only), and cites node_id/target_id/turn ranges. Never reads raw transcripts, records nodes, or advances watermarks. Not the transcript-distiller: no distillation runs here.
+description: Read-only recall over distilled past agent sessions in transcript-tree. Use when recalling prior decisions, rejected directions, open questions, or context from earlier conversations (e.g., "what did we decide about...", "why did we reject...", "what was open last week", or checking history across Antigravity/Codex/Claude/TOAS sessions). Queries epistemic claims with `claims`, discovers topic hits with `search --discover`, expands narrowly with `show --node-id --window` (turn-only), and cites node_id/target_id/turn ranges. Never reads raw transcripts, records nodes, or advances watermarks. Not the transcript-distiller: no distillation runs here.
 ---
 
 # Transcript-Tree Search Skill
@@ -10,13 +10,14 @@ distilling anything. This is a read-only skill for ordinary sessions.
 
 `transcript-tree` keeps a machine-local ledger of distilled nodes at
 `turn`, `session`, `day`, `weekly`, and `monthly` resolutions. `search`
-queries a derived SQLite FTS5 index over those nodes; `show` prints nodes
-directly from the ledger. Nothing here writes nodes or moves watermarks.
+and `claims` query a derived SQLite FTS5 index over those nodes; `show`
+prints nodes directly from the ledger. Nothing here writes nodes or
+moves watermarks.
 
 ## Guardrails
 
-1. **Never read raw transcript files.** If `search`/`show` find nothing,
-   say so - do not grep source transcripts to fill the gap.
+1. **Never read raw transcript files.** If `claims`/`search`/`show` find
+   nothing, say so - do not grep source transcripts to fill the gap.
 2. **Read-only.** Never run `scan`, `next-window`, `record-node`,
    `refine`, `reset-watermarks`, or `scripts/distill-toas`. The only
    permitted side effect is the CLI rebuilding the derived
@@ -30,7 +31,25 @@ directly from the ledger. Nothing here writes nodes or moves watermarks.
 
 ## Workflow
 
-### 1. Formulate the query
+### 0. Check epistemic claims directly (when asking what's decided, rejected, or open)
+
+If the question is cross-cutting ("what's still open?", "what directions
+did we reject recently?", "what was decided this week?") rather than
+keyword-specific, start with `claims`:
+
+```bash
+transcript-tree claims --status open,rejected --since 2026-12-15 --limit 10 \
+  --state-root ~/.local/state/transcript-tree
+```
+
+`claims` extracts canonical `Claim <status>:` lines (`open`, `tentative`,
+`rejected`, `superseded`, `decided`, `inferred`, `observed`) from
+`day,weekly,monthly` rollups by default, deduplicating to the newest hit
+and tagging each line with `[node_id]`. Pass `--resolution session` (or
+comma-separated resolutions) to widen, and inspect any backing node with
+`show --resolution <res> --node-id <node_id>`.
+
+### 1. Formulate the query (for topic, path, or keyword recall)
 
 Use distinctive terms: file paths, error strings, decisions, or
 uncommon nouns. Query the rollups first - `--resolution session` or
@@ -135,6 +154,9 @@ stderr and exits 1.
 
 ## Flag reference
 
+- `claims [--resolution RES[,RES...]] [--status STATUS[,STATUS...]]
+  [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--json]
+  [--state-root PATH]` (default resolutions: `day,weekly,monthly`)
 - `search QUERY [--resolution turn|session|day|group|weekly|monthly]
   [--source-kind KIND] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   [--limit N] [--discover] [--snippet-tokens N] [--json]
