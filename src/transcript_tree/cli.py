@@ -33,6 +33,7 @@ from transcript_tree.rules import NoiseRule, add_rule, load_rules
 from transcript_tree.search import (
     CLAIM_STATUSES,
     discover_nodes,
+    export_harness_activity,
     extract_claims,
     rebuild_search_index,
     search_nodes,
@@ -193,6 +194,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_claims.add_argument("--until", default=None, help="Filter source_timestamp <= YYYY-MM-DD")
     p_claims.add_argument("--limit", type=int, default=50)
     p_claims.add_argument("--json", action="store_true")
+
+    p_activity = sub.add_parser(
+        "harness-activity",
+        help="Export read-only per-session harness activity and human-presence classification",
+    )
+    p_activity.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_activity.add_argument("--since", default=None, help="Filter source_timestamp >= YYYY-MM-DD")
+    p_activity.add_argument("--until", default=None, help="Filter source_timestamp <= YYYY-MM-DD")
+    p_activity.add_argument("--limit", type=int, default=None)
+    p_activity.add_argument("--json", action="store_true")
 
     p_rules = sub.add_parser("rules", help="Manage declarative noise/tim-text rules")
     rules_sub = p_rules.add_subparsers(dest="rules_command", required=True)
@@ -584,6 +595,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for item in items:
                     print(f"- {item['claim']}  [{item['node_id']}]")
                 print()
+        return 0
+
+    if args.command == "harness-activity":
+        records = export_harness_activity(
+            ledger,
+            since=args.since,
+            until=args.until,
+            limit=args.limit,
+        )
+        if args.json:
+            print(json.dumps(records, indent=2))
+        elif not records:
+            print("No matching harness activity.")
+        else:
+            for rec in records:
+                print(
+                    f"{rec['last_seen_at']}  {rec['harness']:12s}  "
+                    f"{rec['human']:11s}  {rec['session_id']}  ({rec['turns']}t)"
+                )
         return 0
 
     if args.command == "rules":

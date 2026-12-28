@@ -3064,3 +3064,129 @@ def test_extract_claims_and_cli(tmp_path: Path, capsys) -> None:
 
     assert main(["claims", "--state-root", str(state), "--status", "observed"]) == 0
     assert "No matching claims." in capsys.readouterr().out
+
+
+def test_export_harness_activity_and_cli(tmp_path: Path, capsys) -> None:
+    from transcript_tree.models import SummaryNode
+    from transcript_tree.search import export_harness_activity, rebuild_search_index
+
+    state = tmp_path / "state"
+    ledger = InventoryLedger(state)
+    ledger.init()
+
+    # Strictly read-only: missing search.sqlite returns [] without creating DB.
+    assert export_harness_activity(ledger) == []
+    assert not (state / "search.sqlite").exists()
+    assert main(["harness-activity", "--state-root", str(state)]) == 0
+    assert "No matching harness activity." in capsys.readouterr().out
+
+    uuid_a = "11111111-1111-4111-8111-111111111111"
+    uuid_b = "22222222-2222-4222-8222-222222222222"
+    # Multi-turn session where turn 1 user_text is alphabetically earlier than turn 0
+    # ("automation: ..." on turn 1 vs real human prompt on turn 0) to verify earliest-turn order.
+    ledger.save_node(
+        SummaryNode(
+            node_id=f"turn:claude:{uuid_a}:0",
+            resolution="turn",
+            target_id=f"claude:{uuid_a}",
+            start_turn=0,
+            end_turn=0,
+            user_text="Please review the API design.",
+            text="Reviewed API design.\n- Checked endpoints.",
+            source_timestamp="2026-12-27T10:00:00Z",
+        )
+    )
+    ledger.save_node(
+        SummaryNode(
+            node_id=f"turn:claude:{uuid_a}:1",
+            resolution="turn",
+            target_id=f"claude:{uuid_a}",
+            start_turn=1,
+            end_turn=1,
+            user_text="automation: follow-up check",
+            text="Follow-up applied.",
+            source_timestamp="2026-12-27T10:05:00Z",
+        )
+    )
+    # Earlier timestamp on turn 2 ensures non-increasing timestamp branch is covered.
+    ledger.save_node(
+        SummaryNode(
+            node_id=f"turn:claude:{uuid_a}:2",
+            resolution="turn",
+            target_id=f"claude:{uuid_a}",
+            start_turn=2,
+            end_turn=2,
+            user_text="Thanks.",
+            text="Done.",
+            source_timestamp="2026-12-27T10:04:00Z",
+        )
+    )
+    # Subagent target -> unattended/autonomous.
+    ledger.save_node(
+        SummaryNode(
+            node_id=f"turn:claude:subagents:{uuid_b}:0",
+            resolution="turn",
+            target_id=f"claude:subagents:{uuid_b}",
+            start_turn=0,
+            end_turn=0,
+            user_text="Inspect module.",
+            text="Inspected module.",
+            source_timestamp="2026-12-27T11:00:00Z",
+        )
+    )
+    # Single-turn unattended text (no prefix) with colon-separated non-UUID target_id.
+    ledger.save_node(
+        SummaryNode(
+            node_id="turn:codex:job-1:0",
+            resolution="turn",
+            target_id="codex:job-1",
+            start_turn=0,
+            end_turn=0,
+            user_text="Run PM-engineering cycle now",
+            text="Ran unattended PM-engineering cycle.",
+            source_timestamp="2026-12-26T08:00:00Z",
+        )
+    )
+    # Bare non-UUID target_id with empty user_text and empty text -> unknown.
+    ledger.save_node(
+        SummaryNode(
+            node_id="turn:bare-session:0",
+            resolution="turn",
+            target_id="bare-session",
+            start_turn=0,
+            end_turn=0,
+            user_text="",
+            text="",
+            source_timestamp="2026-12-25T08:00:00Z",
+        )
+    )
+    rebuild_search_index(ledger)
+
+    records = export_harness_activity(ledger)
+    by_sid = {r["session_id"]: r for r in records}
+    assert by_sid[uuid_a]["human"] == "interactive"
+    assert by_sid[uuid_a]["actor"] == "human"
+    assert by_sid[uuid_a]["turns"] == 3
+    assert by_sid[uuid_a]["last_seen_at"] == "2026-12-27T10:05:00Z"
+    assert by_sid[uuid_a]["summary"] == "Reviewed API design."
+    assert by_sid[uuid_b]["human"] == "unattended"
+    assert by_sid[uuid_b]["actor"] == "autonomous"
+    assert by_sid["job-1"]["human"] == "unattended"
+    assert by_sid["bare-session"]["human"] == "unknown"
+    assert by_sid["bare-session"]["summary"] == ""
+
+    # since, until, and limit filters
+    bounded = export_harness_activity(ledger, since="2026-12-26", until="2026-12-27", limit=2)
+    assert len(bounded) == 2
+    assert bounded[0]["session_id"] == uuid_b
+
+    # CLI JSON and plain text output
+    assert main(["harness-activity", "--state-root", str(state), "--limit", "1", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 1
+    assert payload[0]["session_id"] == uuid_b
+
+    assert main(["harness-activity", "--state-root", str(state), "--limit", "1"]) == 0
+    out = capsys.readouterr().out
+    assert uuid_b in out
+    assert "unattended" in out

@@ -25,6 +25,17 @@ CLAIM_STATUSES = (
 
 # Matches both `Claim decided: ...` and legacy `Claim [decided]: ...`.
 _CLAIM_LINE_RE = re.compile(r"(?m)^Claim\s+(?:\[([a-z]+)\]|([a-z]+)):\s*(.+?)\s*$")
+_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+_AUTO_PROMPT_PREFIXES = (
+    "automation:",
+    "run one ",
+    "review tonight's",
+    "scheduled ",
+    "you are the engineer for one unattended",
+    "[transcript-tree:",
+)
 
 # Matches a user-supplied quoted phrase ("...") or a single whitespace-free
 # token. Everything else (operators, column filters, NEAR, prefixes, ...)
@@ -356,3 +367,112 @@ def extract_claims(
             if len(results) >= limit:
                 return results
     return results
+
+
+def _extract_session_id(target_id: str) -> str:
+    matches = _UUID_RE.findall(target_id)
+    if matches:
+        return matches[-1].lower()
+    if ":" in target_id:
+        return target_id.rsplit(":", 1)[-1].strip().lower()
+    return target_id.strip().lower()
+
+
+def _classify_presence(
+    target_id: str, turns: int, first_prompt: str, first_text: str
+) -> tuple[str, str]:
+    low_target = target_id.lower()
+    low_prompt = first_prompt.strip().lower()
+    low_text = first_text.strip().lower()
+    if ":subagents:" in low_target or any(
+        low_prompt.startswith(prefix) for prefix in _AUTO_PROMPT_PREFIXES
+    ):
+        return ("unattended", "autonomous")
+    if turns == 1 and (
+        "unattended" in low_prompt
+        or "unattended" in low_text[:200]
+        or "scheduled " in low_text[:120]
+        or "pm-engineering cycle" in low_text[:200]
+    ):
+        return ("unattended", "autonomous")
+    if turns >= 2 or low_prompt:
+        return ("interactive", "human")
+    return ("unknown", "unknown")
+
+
+def export_harness_activity(
+    ledger: InventoryLedger,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Read-only export of normalized per-session harness activity from search.sqlite."""
+    db_path = _index_path(ledger)
+    if not db_path.exists():
+        return []
+
+    clauses = ["resolution = 'turn'"]
+    params: list[Any] = []
+    if since:
+        clauses.append("substr(source_timestamp, 1, 10) >= ?")
+        params.append(since)
+    if until:
+        clauses.append("substr(source_timestamp, 1, 10) <= ?")
+        params.append(until)
+
+    sql = (
+        "SELECT target_id, source_kind, source_timestamp, user_text, text "
+        f"FROM nodes_fts WHERE {' AND '.join(clauses)} "
+        "ORDER BY target_id ASC, CAST(start_turn AS INTEGER) ASC, source_timestamp ASC"
+    )
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+    by_target: dict[str, dict[str, Any]] = {}
+    for target_id, source_kind, source_ts, user_text, text in rows:
+        entry = by_target.get(target_id)
+        if entry is None:
+            by_target[target_id] = {
+                "target_id": target_id,
+                "harness": source_kind,
+                "turns": 1,
+                "first_prompt": user_text,
+                "first_text": text,
+                "last_seen_at": source_ts,
+            }
+        else:
+            entry["turns"] += 1
+            entry["last_seen_at"] = max(entry["last_seen_at"], source_ts)
+
+    records: list[dict[str, Any]] = []
+    for entry in by_target.values():
+        human, actor = _classify_presence(
+            entry["target_id"],
+            entry["turns"],
+            entry["first_prompt"],
+            entry["first_text"],
+        )
+        lead_line = (
+            entry["first_text"].strip().splitlines()[0] if entry["first_text"].strip() else ""
+        )
+        records.append(
+            {
+                "session_id": _extract_session_id(entry["target_id"]),
+                "target_id": entry["target_id"],
+                "harness": entry["harness"],
+                "human": human,
+                "actor": actor,
+                "turns": entry["turns"],
+                "last_seen_at": entry["last_seen_at"],
+                "summary": lead_line[:240],
+            }
+        )
+
+    records.sort(key=lambda r: (r["last_seen_at"], r["session_id"]), reverse=True)
+    if limit is not None:
+        return records[:limit]
+    return records
