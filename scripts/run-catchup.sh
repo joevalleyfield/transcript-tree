@@ -1,11 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Nightly catch-up runner for transcript-tree:
-# 1. `transcript-tree scan`
-# 2. `transcript-tree pending --json` gating
-# 3. `scripts/distill-toas` (unbounded) for auto (`turn`/`session`/`day`) and period (`weekly`/`monthly`) rollups
-# 4. `transcript-tree reindex` to keep `search.sqlite` current
+# Runner for transcript-tree scheduled catch-up:
+#   --mode nightly (default): scan -> auto (turn/session/day) + weekly + monthly -> reindex
+#   --mode turns:             scan -> distill-toas --stage turn -> reindex (only if turns ran)
+#
+# Guarded by a non-blocking lockdir with stale-PID recovery so overlapping
+# hourly/nightly runs skip cleanly instead of racing on state files.
+# NOTE (cross-platform debt): tracked in tasks/open/261228-cross-platform-scheduler-and-runner.md.
+
+mode="nightly"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode)
+      mode="${2:-}"
+      shift 2
+      ;;
+    --help|-h)
+      echo "Usage: $0 [--mode nightly|turns]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$mode" in
+  nightly|turns) ;;
+  *)
+    echo "Unsupported --mode: ${mode} (expected nightly or turns)" >&2
+    exit 2
+    ;;
+esac
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 transcript_tree_bin="${TRANSCRIPT_TREE_BIN:-transcript-tree}"
@@ -16,7 +44,37 @@ timestamp() {
   date -u '+%Y-%m-%dT%H:%M:%SZ'
 }
 
-echo "[$(timestamp)] Starting transcript-tree catch-up: state_root=${state_root}"
+mkdir -p "$state_root"
+lock_dir="${state_root}/.catchup.lock"
+lock_pid_file="${lock_dir}/pid"
+
+acquire_lock() {
+  if mkdir "$lock_dir" 2>/dev/null; then
+    printf '%s\n' "$$" > "$lock_pid_file"
+    return 0
+  fi
+  if [ -f "$lock_pid_file" ]; then
+    old_pid="$(cat "$lock_pid_file" 2>/dev/null || true)"
+    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+      echo "[$(timestamp)] Another transcript-tree catch-up (pid ${old_pid}) is already running; skipping (${mode})."
+      return 1
+    fi
+  fi
+  rm -rf "$lock_dir"
+  if mkdir "$lock_dir" 2>/dev/null; then
+    printf '%s\n' "$$" > "$lock_pid_file"
+    return 0
+  fi
+  echo "[$(timestamp)] Could not acquire catch-up lock (${lock_dir}); skipping (${mode})."
+  return 1
+}
+
+if ! acquire_lock; then
+  exit 0
+fi
+trap 'rm -rf "$lock_dir"' EXIT
+
+echo "[$(timestamp)] Starting transcript-tree catch-up (${mode}): state_root=${state_root}"
 
 "$transcript_tree_bin" scan --state-root "$state_root"
 
@@ -30,16 +88,11 @@ sessions = max(0, int(s.get("total_work_sessions", 0)) - int(s.get("done_session
 days = max(0, int(s.get("pending_day_count", s.get("pending_group_count", 0))))
 weekly = max(0, int(s.get("pending_weekly_count", 0)))
 monthly = max(0, int(s.get("pending_monthly_count", 0)))
-print(turns + sessions + days, weekly, monthly)
+print(turns, turns + sessions + days, weekly, monthly)
 '
 }
 
-read -r auto_pending weekly_pending monthly_pending < <(pending_counts)
-pending_total=$((auto_pending + weekly_pending + monthly_pending))
-
-if [ "$pending_total" -eq 0 ]; then
-  echo "[$(timestamp)] No pending work; skipping distill-toas."
-else
+build_distill_args() {
   default_toas_config="${XDG_CONFIG_HOME:-${HOME}/.config}/transcript-tree/toas.toml"
   toas_config="${TRANSCRIPT_TREE_TOAS_CONFIG:-}"
   if [ -z "$toas_config" ] && [ -f "$default_toas_config" ]; then
@@ -52,11 +105,36 @@ else
   if [ -n "${TRANSCRIPT_TREE_TOAS_TARGETS:-}" ]; then
     distill_args+=(--targets "$TRANSCRIPT_TREE_TOAS_TARGETS")
   fi
+}
+
+read -r turn_pending auto_pending weekly_pending monthly_pending < <(pending_counts)
+
+if [ "$mode" = "turns" ]; then
+  if [ "$turn_pending" -eq 0 ]; then
+    echo "[$(timestamp)] No pending turns; skipping distill-toas."
+    echo "[$(timestamp)] Completed transcript-tree catch-up (turns)."
+    exit 0
+  fi
+  build_distill_args
+  echo "[$(timestamp)] Found ${turn_pending} pending turn(s); invoking distill-toas --stage turn."
+  "$distill_script" "${distill_args[@]}" --stage turn
+  echo "[$(timestamp)] Rebuilding search index: ${state_root}/search.sqlite"
+  "$transcript_tree_bin" reindex --state-root "$state_root"
+  echo "[$(timestamp)] Completed transcript-tree catch-up (turns)."
+  exit 0
+fi
+
+pending_total=$((auto_pending + weekly_pending + monthly_pending))
+
+if [ "$pending_total" -eq 0 ]; then
+  echo "[$(timestamp)] No pending work; skipping distill-toas."
+else
+  build_distill_args
 
   if [ "$auto_pending" -gt 0 ]; then
     echo "[$(timestamp)] Found ${auto_pending} pending item(s); invoking distill-toas (unbounded)."
     "$distill_script" "${distill_args[@]}"
-    read -r _ weekly_pending monthly_pending < <(pending_counts)
+    read -r _ _ weekly_pending monthly_pending < <(pending_counts)
   fi
 
   if [ "$weekly_pending" -gt 0 ]; then
@@ -72,4 +150,4 @@ fi
 
 echo "[$(timestamp)] Rebuilding search index: ${state_root}/search.sqlite"
 "$transcript_tree_bin" reindex --state-root "$state_root"
-echo "[$(timestamp)] Completed transcript-tree catch-up."
+echo "[$(timestamp)] Completed transcript-tree catch-up (nightly)."

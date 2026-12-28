@@ -6,6 +6,7 @@
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
+- `261228-cross-platform-scheduler-and-runner` - Retire POSIX/macOS-only `scripts/run-catchup.sh` (bash + POSIX lockdir) and `launchd/` by moving catch-up orchestration + locking into a portable Python CLI (`transcript-tree catchup --mode turns|nightly`) with macOS/Linux/Windows scheduler support.
 - `261220-decoupled-release-process` - Add a plain-uv, path-free `scripts/release` (explicit version, `scripts/check` + `uv build` + wheel prompt verification, local annotated `vX.Y.Z` tag, opt-in push) plus `CHANGELOG.md` and portable README install, decoupled from Tim's machine and from PyPI by default.
 - `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (all decisions recorded 2026-12-20: personal owner, public, MIT, default branch main, topics, description); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, then create + push, no force-push.
 
@@ -18,6 +19,7 @@
 - `261220-search-context-skill` - Added read-only `skills/transcript-tree-search/` skill (discover -> `show --node-id --window`, turn-only windows, citation format, guardrails) with every example verified against a seeded scratch state root; README install updated; FTS5 quoting gap filed as `261220-fts5-query-sanitization`.
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261228-hourly-turns-and-lock-guard` — Split `scripts/run-catchup.sh` into `--mode turns` (hourly `:05`, skips reindex when 0 pending turns) and `--mode nightly` (`23:35`) with a non-blocking `.catchup.lock` + stale-PID recovery, added `launchd/local.transcript-tree.turns.plist.tmpl`, updated `scripts/install-launchd.sh` for both plists, and logged POSIX/macOS-only debt in `261228-cross-platform-scheduler-and-runner`; verified `./scripts/check` passes at `100.00%` coverage.
 - `261228-harness-activity-export-and-scannable-prompts` — Added read-only `export_harness_activity()` in `search.py` and `transcript-tree harness-activity` (`--since`/`--until`/`--limit`/`--json`) with earliest-turn ordering, plus updated bundled `turn.md` and `session.md` prompts for scannable lead + bullets formatting; verified `./scripts/check` passes at `100.00%` coverage.
 - `261224-search-skill-claims-and-triggers` — Extended `skills/transcript-tree-search/SKILL.md` with `transcript-tree claims` workflow/flags and concrete recall trigger cues in the frontmatter `description`; verified against `transcript-tree claims --help` and live read-only output.
 - `261223-codex-automation-run-support` — Added root Codex `automation_run` turn parsing (`function_call_output` with `name == "automation_run"`) in `adapters.py` while excluding Codex subagent rollouts via first-`session_meta` `source.subagent` detection (including forked subagents that replay parent `automation_run`); verified `./scripts/check` passes (`53 passed`, `100.00%` coverage) and live dry-run on `~/.codex/sessions/2026/12/22` recovers all 5 root PM automation rollouts.
