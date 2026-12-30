@@ -59,5 +59,20 @@ transcript-tree reindex
 transcript-tree search "lossless" --resolution session
 ```
 
+## Cross-Platform Catch-Up & Scheduled Services
+
+Run the portable Python distillation loop, single-flight catch-up orchestrator,
+and user-level background scheduler directly via the CLI on macOS (`launchd`),
+Linux (`systemd` user timers), and Windows (Task Scheduler):
+
+```bash
+transcript-tree distill                         # drain pending windows using toas step
+transcript-tree catchup --mode turns            # scan -> turn distillation -> reindex (if turns ran)
+transcript-tree catchup --mode nightly          # scan -> auto + weekly + monthly -> reindex
+transcript-tree service install --dry-run       # preview OS-native hourly turns + nightly catch-up jobs
+transcript-tree service status
+transcript-tree service uninstall
+```
+
 See [skills/transcript-distiller/SKILL.md](skills/transcript-distiller/SKILL.md)
 for the underlying context-bounded distillation protocol.

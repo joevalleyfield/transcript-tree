@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import IO, Any, ClassVar
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows
+    _fcntl = None
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None
 
 from transcript_tree.models import (
     DayBoundaryConfig,
@@ -58,6 +67,50 @@ class ScanDiff:
         return asdict(self)
 
 
+def _acquire_fd_lock(fd: int, *, blocking: bool) -> None:
+    if _fcntl is not None:
+        flags = _fcntl.LOCK_EX if blocking else (_fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        _fcntl.flock(fd, flags)
+        return
+    if _msvcrt is not None:
+        mode = _msvcrt.LK_LOCK if blocking else _msvcrt.LK_NBLCK
+        _msvcrt.locking(fd, mode, 1)
+        return
+    raise RuntimeError("No supported file locking backend available on this platform")
+
+
+def _release_fd_lock(fd: int, lock_file: IO[str]) -> None:
+    if _fcntl is not None:
+        _fcntl.flock(fd, _fcntl.LOCK_UN)
+        return
+    assert _msvcrt is not None
+    lock_file.seek(0)
+    _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
+
+
+@contextmanager
+def file_lock(
+    lock_path: Path,
+    *,
+    blocking: bool = True,
+    record_pid: bool = False,
+) -> Iterator[None]:
+    """Acquire an exclusive advisory lock on ``lock_path`` across POSIX and Windows."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fd = lock_file.fileno()
+        _acquire_fd_lock(fd, blocking=blocking)
+        try:
+            if record_pid:
+                lock_file.seek(0)
+                lock_file.truncate()
+                lock_file.write(f"{os.getpid()}\n")
+                lock_file.flush()
+            yield
+        finally:
+            _release_fd_lock(fd, lock_file)
+
+
 class InventoryLedger:
     """Persists seen sessions, turn caches, watermarks, and distilled nodes."""
 
@@ -70,13 +123,8 @@ class InventoryLedger:
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
-        self.state_root.mkdir(parents=True, exist_ok=True)
-        with self.lock_path.open("a+", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        with file_lock(self.lock_path, blocking=True):
+            yield
 
     def init(self) -> None:
         self.state_root.mkdir(parents=True, exist_ok=True)

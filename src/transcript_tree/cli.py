@@ -4,19 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from transcript_tree.adapters import (
-    discover_antigravity_sessions,
-    discover_chatgpt_sessions,
-    discover_claude_sessions,
-    discover_codex_sessions,
-    discover_opencode_sessions,
-    discover_pi_sessions,
-    discover_toas_sessions,
+from transcript_tree.catchup import (
+    DEFAULT_LOG_MAX_BYTES,
+    default_source_roots,
+    distill_queue,
+    run_catchup,
+    scan_sources,
 )
 from transcript_tree.ledger import InventoryLedger
 from transcript_tree.models import DayBoundaryConfig, normalize_resolution
@@ -38,22 +37,22 @@ from transcript_tree.search import (
     rebuild_search_index,
     search_nodes,
 )
+from transcript_tree.service import (
+    DEFAULT_NIGHTLY_HOUR,
+    DEFAULT_NIGHTLY_MINUTE,
+    DEFAULT_TURNS_MINUTE,
+    ServiceActionResult,
+    install_services,
+    services_status,
+    uninstall_services,
+)
 
 
 def _default_state_root() -> Path:
     return Path.home() / ".local" / "state" / "transcript-tree"
 
 
-def _default_source_roots() -> dict[str, list[Path]]:
-    home = Path.home()
-    return {
-        "antigravity": [home / ".gemini" / "antigravity" / "brain"],
-        "codex": [home / ".codex" / "sessions", home / ".codex" / "archived_sessions"],
-        "claude": [home / ".claude" / "projects"],
-        "toas": [home / "Documents"],
-        "pi": [home / ".pi" / "agent" / "sessions"],
-        "opencode": [home / ".local" / "share" / "opencode" / "opencode.db"],
-    }
+_default_source_roots = default_source_roots
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -274,11 +273,123 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Reset all work session watermarks and distilled nodes",
     )
 
+    p_catchup = sub.add_parser(
+        "catchup",
+        help="Run single-flight scheduled catch-up (scan -> distill -> reindex)",
+    )
+    p_catchup.add_argument("--mode", choices=["nightly", "turns"], default="nightly")
+    p_catchup.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_catchup.add_argument("--toas-config-file", type=Path, default=None)
+    p_catchup.add_argument("--targets", action="append", default=None)
+    p_catchup.add_argument("--prompts-dir", default=None)
+    p_catchup.add_argument("--allow-fallback", action="store_true")
+    p_catchup.add_argument("--scan-interval", type=int, default=300)
+    p_catchup.add_argument("--count", "-n", type=int, default=None)
+    p_catchup.add_argument("--log-file", type=Path, default=None)
+    p_catchup.add_argument("--tee-log", action="store_true")
+    p_catchup.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES)
+    p_catchup.add_argument("--json", action="store_true")
+
+    p_distill = sub.add_parser(
+        "distill",
+        help="Drain pending distillation windows using `toas step`",
+    )
+    p_distill.add_argument("--count", "-n", type=int, default=None)
+    p_distill.add_argument("--state-root", type=Path, default=_default_state_root())
+    p_distill.add_argument("--scan-interval", type=int, default=300)
+    p_distill.add_argument(
+        "--stage",
+        choices=["auto", "turn", "session", "day", "group", "weekly", "monthly"],
+        default="auto",
+    )
+    p_distill.add_argument("--toas-config-file", type=Path, default=None)
+    p_distill.add_argument("--targets", action="append", default=None)
+    p_distill.add_argument("--prompts-dir", default=None)
+    p_distill.add_argument("--allow-fallback", action="store_true")
+    p_distill.add_argument("--json", action="store_true")
+
+    p_service = sub.add_parser(
+        "service",
+        help="Manage scheduled catch-up services (launchd, systemd, Windows Task Scheduler)",
+    )
+    svc_sub = p_service.add_subparsers(dest="service_command", required=True)
+
+    p_svc_install = svc_sub.add_parser("install", help="Install or preview scheduled jobs")
+    p_svc_install.add_argument(
+        "--backend", choices=["auto", "launchd", "systemd", "windows"], default="auto"
+    )
+    p_svc_install.add_argument("--job", choices=["all", "nightly", "turns"], default="all")
+    p_svc_install.add_argument("--bin", dest="explicit_bin", default=None)
+    p_svc_install.add_argument("--state-root", type=Path, default=None)
+    p_svc_install.add_argument("--working-dir", type=Path, default=None)
+    p_svc_install.add_argument("--turns-minute", type=int, default=DEFAULT_TURNS_MINUTE)
+    p_svc_install.add_argument("--nightly-hour", type=int, default=DEFAULT_NIGHTLY_HOUR)
+    p_svc_install.add_argument("--nightly-minute", type=int, default=DEFAULT_NIGHTLY_MINUTE)
+    p_svc_install.add_argument("--dry-run", action="store_true")
+    p_svc_install.add_argument("--json", action="store_true")
+
+    p_svc_status = svc_sub.add_parser("status", help="Inspect scheduled job status")
+    p_svc_status.add_argument(
+        "--backend", choices=["auto", "launchd", "systemd", "windows"], default="auto"
+    )
+    p_svc_status.add_argument("--job", choices=["all", "nightly", "turns"], default="all")
+    p_svc_status.add_argument("--json", action="store_true")
+
+    p_svc_uninstall = svc_sub.add_parser("uninstall", help="Remove scheduled jobs")
+    p_svc_uninstall.add_argument(
+        "--backend", choices=["auto", "launchd", "systemd", "windows"], default="auto"
+    )
+    p_svc_uninstall.add_argument("--job", choices=["all", "nightly", "turns"], default="all")
+    p_svc_uninstall.add_argument("--dry-run", action="store_true")
+    p_svc_uninstall.add_argument("--json", action="store_true")
+
     return parser
+
+
+def _print_service_results(results: list[ServiceActionResult], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([r.to_dict() for r in results], indent=2))
+        return
+    for res in results:
+        if res.action == "status":
+            print(f"[{res.job}] {res.backend}: {res.name} -> {res.detail}")
+        else:
+            state = "dry-run" if res.dry_run else res.detail
+            print(f"[{res.job}] {res.backend}: {res.name} ({res.target}) — {state}")
+            if res.dry_run and res.rendered:
+                print(res.rendered, end="" if res.rendered.endswith("\n") else "\n")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if args.command == "service":
+        try:
+            if args.service_command == "install":
+                results = install_services(
+                    backend=args.backend,
+                    job=args.job,
+                    explicit_bin=args.explicit_bin,
+                    state_root=args.state_root,
+                    working_dir=args.working_dir,
+                    turns_minute=args.turns_minute,
+                    nightly_hour=args.nightly_hour,
+                    nightly_minute=args.nightly_minute,
+                    dry_run=args.dry_run,
+                )
+            elif args.service_command == "status":
+                results = services_status(backend=args.backend, job=args.job)
+            else:
+                results = uninstall_services(
+                    backend=args.backend,
+                    job=args.job,
+                    dry_run=args.dry_run,
+                )
+        except (RuntimeError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1 if isinstance(exc, RuntimeError) else 2
+        _print_service_results(results, as_json=args.json)
+        return 0
+
     ledger = InventoryLedger(args.state_root)
 
     if args.command == "init":
@@ -287,57 +398,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "scan":
-        any_explicit = any(
-            (
-                args.antigravity_root,
-                args.toas_root,
-                args.codex_root,
-                args.claude_root,
-                args.pi_root,
-                args.opencode_db,
-                args.chatgpt_root,
-            )
+        diff = scan_sources(
+            ledger,
+            antigravity_roots=args.antigravity_root,
+            toas_roots=args.toas_root,
+            codex_roots=args.codex_root,
+            claude_roots=args.claude_root,
+            pi_roots=args.pi_root,
+            opencode_dbs=args.opencode_db,
+            chatgpt_roots=args.chatgpt_root,
         )
-        defaults = _default_source_roots() if not any_explicit else {}
-        antigravity_roots = args.antigravity_root or defaults.get("antigravity", [])
-        toas_roots = args.toas_root or defaults.get("toas", [])
-        codex_roots = args.codex_root or defaults.get("codex", [])
-        claude_roots = args.claude_root or defaults.get("claude", [])
-        pi_roots = args.pi_root or defaults.get("pi", [])
-        opencode_dbs = args.opencode_db or defaults.get("opencode", [])
-        chatgpt_roots = args.chatgpt_root
-
-        sessions = []
-        turns_by_session = {}
-        for root in antigravity_roots:
-            found, turns = discover_antigravity_sessions(root)
-            sessions.extend(found)
-            turns_by_session.update(turns)
-        for root in toas_roots:
-            found, turns = discover_toas_sessions(root)
-            sessions.extend(found)
-            turns_by_session.update(turns)
-        for root in codex_roots:
-            found, turns = discover_codex_sessions(root)
-            sessions.extend(found)
-            turns_by_session.update(turns)
-        for root in claude_roots:
-            found, turns = discover_claude_sessions(root)
-            sessions.extend(found)
-            turns_by_session.update(turns)
-        for root in pi_roots:
-            found, turns = discover_pi_sessions(root)
-            sessions.extend(found)
-            turns_by_session.update(turns)
-        for db_path in opencode_dbs:
-            found, turns = discover_opencode_sessions(db_path)
-            sessions.extend(found)
-            turns_by_session.update(turns)
-        for root in chatgpt_roots:
-            found, turns = discover_chatgpt_sessions(root)
-            sessions.extend(found)
-            turns_by_session.update(turns)
-        diff = ledger.record_scan(sessions, turns_by_session)
         print(json.dumps(diff.to_dict(), indent=2))
         return 0
 
@@ -655,5 +725,58 @@ def main(argv: Sequence[str] | None = None) -> int:
             ledger.set_day_boundary_config(cfg)
             print(json.dumps(cfg.to_dict(), indent=2))
             return 0
+
+    if args.command == "catchup":
+        allow_fb = args.allow_fallback or (os.environ.get("TRANSCRIPT_TREE_ALLOW_FALLBACK") == "1")
+        stream = sys.stderr if (args.json and args.log_file is None) else sys.stdout
+        try:
+            res = run_catchup(
+                ledger,
+                mode=args.mode,
+                toas_config_file=args.toas_config_file,
+                targets=args.targets,
+                prompts_dir=args.prompts_dir,
+                allow_fallback=allow_fb,
+                scan_interval=args.scan_interval,
+                count=args.count,
+                log_file=args.log_file,
+                tee_log=args.tee_log,
+                log_max_bytes=args.log_max_bytes,
+                stdout=stream,
+            )
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(res.to_dict(), indent=2))
+        return 0
+
+    if args.command == "distill":
+        allow_fb = args.allow_fallback or (os.environ.get("TRANSCRIPT_TREE_ALLOW_FALLBACK") == "1")
+        stream = sys.stderr if args.json else sys.stdout
+        try:
+            res = distill_queue(
+                ledger,
+                stage=args.stage,
+                count=args.count,
+                scan_interval=args.scan_interval,
+                toas_config_file=args.toas_config_file,
+                targets=args.targets,
+                prompts_dir=args.prompts_dir,
+                allow_fallback=allow_fb,
+                output=stream,
+            )
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(res.to_dict(), indent=2))
+        return 0
 
     return 2
