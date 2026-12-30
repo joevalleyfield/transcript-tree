@@ -114,3 +114,13 @@ Verified (2026-12-20):
   remote; local release modes do not.
 - Do not push from a dirty @. If @ has unrelated changes, isolate
   first per operator workspace notes.
+
+## Resolution (2026-12-30)
+
+- Added standard MIT `LICENSE` (`Copyright (c) 2026 Tim Myers`) in commit `37b64672f951` and advanced the `main` bookmark from `7e330d1fa5e5` to `37b64672f951`.
+- Pre-flight verified on 2026-12-30:
+  - Clean `@` (`roolnovu ec741a44`, no working-copy changes; `git status` clean) and 79-commit local history.
+  - `.gitignore` excludes `__pycache__/`, `*.py[cod]`, `.pytest_cache/`, `.ruff_cache/`, `.coverage`, `.coverage.*`, `.venv/`, `dist/`, `build/`, `*.egg-info/`, `.toas/`, and `.DS_Store`; `git ls-files` confirmed 84 tracked files with zero ignored/state/build artifacts; `rg` secret/state-path scan found no tokens (`ghp_`, `gho_`, `github_pat_`, `sk-`, `AIza`, `AKIA`) or `~/.local/state` files.
+  - `gh auth status` verified `joevalleyfield` (`https` protocol, `repo` and `workflow` scopes).
+- Created public GitHub repository `https://github.com/joevalleyfield/transcript-tree` via `gh repo create joevalleyfield/transcript-tree --public`, configured all 9 topics (`transcripts`, `summarization`, `progressive-refinement`, `fts5`, `sqlite`, `python`, `jj`, `toas`, `agent-system`) via `gh repo edit`, added `origin` (`https://github.com/joevalleyfield/transcript-tree.git`) via `jj git remote add`, and pushed `main` without force using `jj git push --remote origin --bookmark main`.
+- Verified `git remote -v` and `jj git remote list` list `origin`, `git ls-remote origin` reports `HEAD` and `refs/heads/main` matching local `main` (`37b64672f951491a86372085c0444c72871f67d0`), and `gh repo view` confirms `PUBLIC` visibility, `MIT` license, default branch `main`, description, and all 9 topics.
