@@ -6,6 +6,8 @@
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
+- `261230-multiday-session-day-slices` - Partition multi-day work sessions into lazy per-day slices (`session_day`) so `day`/`weekly`/`monthly` rollups stay historically immutable while preserving 1:1 `session:<sid>` thread arcs and zero extra cost for single-day sessions; pair with local `DayBoundaryConfig`.
+- `261230-topical-grouping-over-dated-slices` - (Inception; depends on `261230-multiday-session-day-slices`) Add a Topical projection (`topic:<slug>`) over dated slices: Phase 1 search-crystallized topics (retroactive seed at recall time → living chronological projection), followed by Phase 2 emergent clustering to surface unseen cross-session connections.
 - `261220-decoupled-release-process` - Add a plain-uv, path-free `scripts/release` (explicit version, `scripts/check` + `uv build` + wheel prompt verification, local annotated `vX.Y.Z` tag, opt-in push) plus `CHANGELOG.md` and portable README install, decoupled from Tim's machine and from PyPI by default.
 - `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (all decisions recorded 2026-12-20: personal owner, public, MIT, default branch main, topics, description); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, then create + push, no force-push.
 
