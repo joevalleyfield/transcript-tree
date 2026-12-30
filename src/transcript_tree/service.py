@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -22,7 +23,8 @@ JobKind = Literal["nightly", "turns"]
 
 DEFAULT_TURNS_MINUTE = 5
 DEFAULT_NIGHTLY_HOUR = 23
-DEFAULT_NIGHTLY_MINUTE = 35
+DEFAULT_NIGHTLY_HOURS: tuple[int, ...] = (7, 15, 23)
+DEFAULT_NIGHTLY_MINUTE = 20
 
 _VALID_BACKENDS = {"auto", "launchd", "systemd", "windows"}
 _SYSTEMD_NAMES: dict[JobKind, str] = {
@@ -108,6 +110,38 @@ def validate_hour(hour: int) -> int:
     return hour
 
 
+def validate_hours(hours: Sequence[int]) -> tuple[int, ...]:
+    """Validate a non-empty sequence of schedule hours (0-23), sorted and deduplicated."""
+    if not hours:
+        raise ValueError("At least one schedule hour is required")
+    return tuple(sorted({validate_hour(h) for h in hours}))
+
+
+def parse_hours(raw: str) -> tuple[int, ...]:
+    """Parse a comma-separated list of schedule hours (0-23)."""
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"Invalid hours list: {raw!r}")
+    parsed: list[int] = []
+    for part in parts:
+        try:
+            parsed.append(int(part))
+        except ValueError as exc:
+            raise ValueError(f"Invalid hour value: {part!r}") from exc
+    return validate_hours(parsed)
+
+
+def _resolve_nightly_hours(
+    nightly_hours: Sequence[int] | None,
+    nightly_hour: int | None,
+) -> tuple[int, ...]:
+    if nightly_hours is not None:
+        return validate_hours(nightly_hours)
+    if nightly_hour is not None:
+        return (validate_hour(nightly_hour),)
+    return DEFAULT_NIGHTLY_HOURS
+
+
 def sanitize_label_part(raw: str) -> str:
     """Normalize a host or user name into a reverse-DNS-safe launchd label segment."""
     cleaned = re.sub(r"[^a-z0-9._-]+", "-", raw.strip().lower()).strip("-")
@@ -189,7 +223,8 @@ def render_launchd_plist(
     home_dir: Path,
     log_path: Path,
     turns_minute: int = DEFAULT_TURNS_MINUTE,
-    nightly_hour: int = DEFAULT_NIGHTLY_HOUR,
+    nightly_hour: int | None = None,
+    nightly_hours: Sequence[int] | None = None,
     nightly_minute: int = DEFAULT_NIGHTLY_MINUTE,
 ) -> str:
     """Render a macOS launchd user-agent plist for ``transcript-tree catchup``."""
@@ -211,17 +246,31 @@ def render_launchd_plist(
             "    </dict>\n\n"
         )
     else:
-        hour_val = validate_hour(nightly_hour)
+        hours_val = _resolve_nightly_hours(nightly_hours, nightly_hour)
         minute_val = validate_minute(nightly_minute)
-        calendar_block = (
-            "    <key>StartCalendarInterval</key>\n"
-            "    <dict>\n"
-            "        <key>Hour</key>\n"
-            f"        <integer>{hour_val}</integer>\n"
-            "        <key>Minute</key>\n"
-            f"        <integer>{minute_val}</integer>\n"
-            "    </dict>\n\n"
-        )
+        if len(hours_val) == 1:
+            calendar_block = (
+                "    <key>StartCalendarInterval</key>\n"
+                "    <dict>\n"
+                "        <key>Hour</key>\n"
+                f"        <integer>{hours_val[0]}</integer>\n"
+                "        <key>Minute</key>\n"
+                f"        <integer>{minute_val}</integer>\n"
+                "    </dict>\n\n"
+            )
+        else:
+            entries = "\n".join(
+                "        <dict>\n"
+                "            <key>Hour</key>\n"
+                f"            <integer>{h}</integer>\n"
+                "            <key>Minute</key>\n"
+                f"            <integer>{minute_val}</integer>\n"
+                "        </dict>"
+                for h in hours_val
+            )
+            calendar_block = (
+                f"    <key>StartCalendarInterval</key>\n    <array>\n{entries}\n    </array>\n\n"
+            )
 
     rendered = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -281,7 +330,8 @@ def render_systemd_timer(
     job: JobKind,
     service_unit: str,
     turns_minute: int = DEFAULT_TURNS_MINUTE,
-    nightly_hour: int = DEFAULT_NIGHTLY_HOUR,
+    nightly_hour: int | None = None,
+    nightly_hours: Sequence[int] | None = None,
     nightly_minute: int = DEFAULT_NIGHTLY_MINUTE,
 ) -> str:
     """Render a Linux systemd user timer unit triggering ``service_unit``."""
@@ -290,10 +340,11 @@ def render_systemd_timer(
         on_calendar = f"*-*-* *:{minute_val:02d}:00"
         desc = "Hourly transcript-tree turns catch-up timer"
     else:
-        hour_val = validate_hour(nightly_hour)
+        hours_val = _resolve_nightly_hours(nightly_hours, nightly_hour)
         minute_val = validate_minute(nightly_minute)
-        on_calendar = f"*-*-* {hour_val:02d}:{minute_val:02d}:00"
-        desc = "Nightly transcript-tree catch-up timer"
+        hours_spec = ",".join(f"{h:02d}" for h in hours_val)
+        on_calendar = f"*-*-* {hours_spec}:{minute_val:02d}:00"
+        desc = "Scheduled transcript-tree catch-up timer"
     return (
         "[Unit]\n"
         f"Description={desc}\n\n"
@@ -314,7 +365,8 @@ def render_windows_task_xml(
     working_dir: Path,
     log_path: Path,
     turns_minute: int = DEFAULT_TURNS_MINUTE,
-    nightly_hour: int = DEFAULT_NIGHTLY_HOUR,
+    nightly_hour: int | None = None,
+    nightly_hours: Sequence[int] | None = None,
     nightly_minute: int = DEFAULT_NIGHTLY_MINUTE,
     encoding: str = "UTF-8",
 ) -> str:
@@ -327,31 +379,38 @@ def render_windows_task_xml(
     arguments = " ".join(_windows_quote(part) for part in extra_args)
     if job == "turns":
         minute_val = validate_minute(turns_minute)
-        start_boundary = f"2026-01-01T00:{minute_val:02d}:00"
-        repetition = (
+        triggers_xml = (
+            "    <CalendarTrigger>\n"
             "      <Repetition>\n"
             "        <Interval>PT1H</Interval>\n"
             "        <StopAtDurationEnd>false</StopAtDurationEnd>\n"
             "      </Repetition>\n"
+            f"      <StartBoundary>2026-01-01T00:{minute_val:02d}:00</StartBoundary>\n"
+            "      <Enabled>true</Enabled>\n"
+            "      <ScheduleByDay>\n"
+            "        <DaysInterval>1</DaysInterval>\n"
+            "      </ScheduleByDay>\n"
+            "    </CalendarTrigger>"
         )
     else:
-        hour_val = validate_hour(nightly_hour)
+        hours_val = _resolve_nightly_hours(nightly_hours, nightly_hour)
         minute_val = validate_minute(nightly_minute)
-        start_boundary = f"2026-01-01T{hour_val:02d}:{minute_val:02d}:00"
-        repetition = ""
+        triggers_xml = "\n".join(
+            "    <CalendarTrigger>\n"
+            f"      <StartBoundary>2026-01-01T{h:02d}:{minute_val:02d}:00</StartBoundary>\n"
+            "      <Enabled>true</Enabled>\n"
+            "      <ScheduleByDay>\n"
+            "        <DaysInterval>1</DaysInterval>\n"
+            "      </ScheduleByDay>\n"
+            "    </CalendarTrigger>"
+            for h in hours_val
+        )
 
     return (
         f'<?xml version="1.0" encoding="{xml_escape(encoding)}"?>\n'
         '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <Triggers>\n"
-        "    <CalendarTrigger>\n"
-        f"{repetition}"
-        f"      <StartBoundary>{start_boundary}</StartBoundary>\n"
-        "      <Enabled>true</Enabled>\n"
-        "      <ScheduleByDay>\n"
-        "        <DaysInterval>1</DaysInterval>\n"
-        "      </ScheduleByDay>\n"
-        "    </CalendarTrigger>\n"
+        f"{triggers_xml}\n"
         "  </Triggers>\n"
         "  <Principals>\n"
         '    <Principal id="Author">\n'
@@ -421,7 +480,7 @@ def _install_one(
     work_dir: Path,
     home: Path,
     turns_minute: int,
-    nightly_hour: int,
+    nightly_hours: tuple[int, ...],
     nightly_minute: int,
     dry_run: bool,
 ) -> ServiceActionResult:
@@ -446,7 +505,7 @@ def _install_one(
             home_dir=home,
             log_path=log_path,
             turns_minute=turns_minute,
-            nightly_hour=nightly_hour,
+            nightly_hours=nightly_hours,
             nightly_minute=nightly_minute,
         )
         uid = os.getuid() if hasattr(os, "getuid") else 0
@@ -503,7 +562,7 @@ def _install_one(
             job=job,
             service_unit=service_name,
             turns_minute=turns_minute,
-            nightly_hour=nightly_hour,
+            nightly_hours=nightly_hours,
             nightly_minute=nightly_minute,
         )
         rendered = f"# {service_name}\n{service_text}\n# {svc_name}\n{timer_text}"
@@ -556,7 +615,7 @@ def _install_one(
         working_dir=work_dir,
         log_path=log_path,
         turns_minute=turns_minute,
-        nightly_hour=nightly_hour,
+        nightly_hours=nightly_hours,
         nightly_minute=nightly_minute,
         encoding="UTF-16",
     )
@@ -619,7 +678,8 @@ def install_services(
     working_dir: Path | None = None,
     home_dir: Path | None = None,
     turns_minute: int = DEFAULT_TURNS_MINUTE,
-    nightly_hour: int = DEFAULT_NIGHTLY_HOUR,
+    nightly_hour: int | None = None,
+    nightly_hours: Sequence[int] | None = None,
     nightly_minute: int = DEFAULT_NIGHTLY_MINUTE,
     dry_run: bool = False,
     platform: str | None = None,
@@ -628,7 +688,7 @@ def install_services(
     resolved_backend = resolve_backend(backend, platform=platform)
     jobs = resolve_jobs(job)
     validate_minute(turns_minute)
-    validate_hour(nightly_hour)
+    resolved_hours = _resolve_nightly_hours(nightly_hours, nightly_hour)
     validate_minute(nightly_minute)
     home = (home_dir or Path.home()).expanduser().resolve()
     resolved_state = (
@@ -652,7 +712,7 @@ def install_services(
             work_dir=work_dir,
             home=home,
             turns_minute=turns_minute,
-            nightly_hour=nightly_hour,
+            nightly_hours=resolved_hours,
             nightly_minute=nightly_minute,
             dry_run=dry_run,
         )

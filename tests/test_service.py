@@ -794,6 +794,22 @@ def test_service_helpers_and_renderers(tmp_path: Path, monkeypatch: pytest.Monke
         "turns",
     ]
 
+    plist_nightly_default = render_launchd_plist(
+        job="nightly",
+        label="local.h.u.transcript-tree.catchup",
+        command=["/usr/local/bin/transcript-tree"],
+        state_root=tmp_path / "state",
+        working_dir=tmp_path / "docs",
+        home_dir=tmp_path,
+        log_path=tmp_path / "catchup.log",
+    )
+    parsed_nightly_default = plistlib.loads(plist_nightly_default.encode("utf-8"))
+    assert parsed_nightly_default["StartCalendarInterval"] == [
+        {"Hour": 7, "Minute": 20},
+        {"Hour": 15, "Minute": 20},
+        {"Hour": 23, "Minute": 20},
+    ]
+
     plist_nightly = render_launchd_plist(
         job="nightly",
         label="local.h.u.transcript-tree.catchup",
@@ -808,6 +824,15 @@ def test_service_helpers_and_renderers(tmp_path: Path, monkeypatch: pytest.Monke
     parsed_nightly = plistlib.loads(plist_nightly.encode("utf-8"))
     assert parsed_nightly["StartCalendarInterval"] == {"Hour": 23, "Minute": 35}
 
+    assert service_mod.validate_hours([23, 7, 15, 7]) == (7, 15, 23)
+    with pytest.raises(ValueError):
+        service_mod.validate_hours([])
+    assert service_mod.parse_hours("7, 15, 23") == (7, 15, 23)
+    with pytest.raises(ValueError):
+        service_mod.parse_hours(" , ")
+    with pytest.raises(ValueError):
+        service_mod.parse_hours("7,abc")
+
     svc_unit = render_systemd_service(
         job="turns",
         command=["/usr/bin/transcript-tree"],
@@ -820,7 +845,7 @@ def test_service_helpers_and_renderers(tmp_path: Path, monkeypatch: pytest.Monke
     tmr_nightly = render_systemd_timer(
         job="nightly", service_unit="transcript-tree-catchup.service"
     )
-    assert "OnCalendar=*-*-* 23:35:00" in tmr_nightly
+    assert "OnCalendar=*-*-* 07,15,23:20:00" in tmr_nightly
 
     xml_turns = render_windows_task_xml(
         job="turns",
@@ -842,7 +867,11 @@ def test_service_helpers_and_renderers(tmp_path: Path, monkeypatch: pytest.Monke
         log_path=tmp_path / "catchup.log",
     )
     assert "<Interval>PT1H</Interval>" not in xml_nightly
-    assert "2026-01-01T23:35:00" in xml_nightly
+    assert "2026-01-01T07:20:00" in xml_nightly
+    assert "2026-01-01T15:20:00" in xml_nightly
+    assert "2026-01-01T23:20:00" in xml_nightly
+    root_nightly = ElementTree.fromstring(xml_nightly)
+    assert root_nightly.tag.endswith("Task")
 
 
 def test_service_install_status_uninstall_all_backends(
@@ -944,6 +973,33 @@ def test_cli_catchup_distill_and_service(
     payload = json.loads(capsys.readouterr().out)
     assert len(payload) == 1
     assert payload[0]["backend"] == "windows"
+
+    assert (
+        main(
+            [
+                "service",
+                "install",
+                "--backend",
+                "launchd",
+                "--job",
+                "nightly",
+                "--nightly-hours",
+                "6,14,22",
+                "--nightly-minute",
+                "15",
+                "--dry-run",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    nightly_cli_payload = json.loads(capsys.readouterr().out)
+    parsed_cli_plist = plistlib.loads(nightly_cli_payload[0]["rendered"].encode("utf-8"))
+    assert parsed_cli_plist["StartCalendarInterval"] == [
+        {"Hour": 6, "Minute": 15},
+        {"Hour": 14, "Minute": 15},
+        {"Hour": 22, "Minute": 15},
+    ]
 
     # Real _run_cmd smoke check + real non-dry-run install/uninstall via CLI.
     assert service_mod._run_cmd([sys.executable, "-c", "pass"]).returncode == 0

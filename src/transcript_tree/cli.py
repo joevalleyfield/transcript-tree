@@ -38,11 +38,12 @@ from transcript_tree.search import (
     search_nodes,
 )
 from transcript_tree.service import (
-    DEFAULT_NIGHTLY_HOUR,
+    DEFAULT_NIGHTLY_HOURS,
     DEFAULT_NIGHTLY_MINUTE,
     DEFAULT_TURNS_MINUTE,
     ServiceActionResult,
     install_services,
+    parse_hours,
     services_status,
     uninstall_services,
 )
@@ -323,7 +324,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_svc_install.add_argument("--state-root", type=Path, default=None)
     p_svc_install.add_argument("--working-dir", type=Path, default=None)
     p_svc_install.add_argument("--turns-minute", type=int, default=DEFAULT_TURNS_MINUTE)
-    p_svc_install.add_argument("--nightly-hour", type=int, default=DEFAULT_NIGHTLY_HOUR)
+    p_svc_install.add_argument("--nightly-hour", type=int, default=None)
+    p_svc_install.add_argument(
+        "--nightly-hours",
+        default=None,
+        help=(
+            "Comma-separated catch-up hours (0-23); default "
+            f"{','.join(str(h) for h in DEFAULT_NIGHTLY_HOURS)}"
+        ),
+    )
     p_svc_install.add_argument("--nightly-minute", type=int, default=DEFAULT_NIGHTLY_MINUTE)
     p_svc_install.add_argument("--dry-run", action="store_true")
     p_svc_install.add_argument("--json", action="store_true")
@@ -365,6 +374,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "service":
         try:
             if args.service_command == "install":
+                parsed_hours = (
+                    parse_hours(args.nightly_hours) if args.nightly_hours is not None else None
+                )
                 results = install_services(
                     backend=args.backend,
                     job=args.job,
@@ -373,6 +385,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     working_dir=args.working_dir,
                     turns_minute=args.turns_minute,
                     nightly_hour=args.nightly_hour,
+                    nightly_hours=parsed_hours,
                     nightly_minute=args.nightly_minute,
                     dry_run=args.dry_run,
                 )

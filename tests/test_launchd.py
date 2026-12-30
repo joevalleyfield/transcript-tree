@@ -54,7 +54,11 @@ def test_install_dry_run_renders_valid_plist_and_label(tmp_path: Path) -> None:
     assert catchup_plist["Label"] == "local.my-host.alice_01.transcript-tree.catchup"
     assert catchup_plist["ProgramArguments"] == ["/bin/bash", str(RUN_SCRIPT)]
     assert catchup_plist["WorkingDirectory"] == str(fake_home / "Documents")
-    assert catchup_plist["StartCalendarInterval"] == {"Hour": 23, "Minute": 35}
+    assert catchup_plist["StartCalendarInterval"] == [
+        {"Hour": 7, "Minute": 20},
+        {"Hour": 15, "Minute": 20},
+        {"Hour": 23, "Minute": 20},
+    ]
     assert str(fake_home / ".local/bin") in catchup_plist["EnvironmentVariables"]["PATH"]
     assert catchup_plist["StandardOutPath"] == str(logs_dir / "transcript-tree-catchup.log")
     assert catchup_plist["StandardErrorPath"] == str(logs_dir / "transcript-tree-catchup.log")
