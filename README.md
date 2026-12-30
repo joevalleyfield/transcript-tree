@@ -22,12 +22,29 @@ and distilling them progressively—one bite at a time:
 
 ## Installation
 
+Install the published package:
+
 ```bash
-uv tool install --editable /Users/tim/Documents/Projects/transcript-tree
-ln -sfn /Users/tim/Documents/Projects/transcript-tree/skills/transcript-distiller \
-  ~/.agents/skills/transcript-distiller
-ln -sfn /Users/tim/Documents/Projects/transcript-tree/skills/transcript-tree-search \
-  ~/.agents/skills/transcript-tree-search
+uv tool install transcript-tree
+```
+
+Or install directly from a local checkout:
+
+```bash
+uv tool install --from . transcript-tree
+```
+
+Or install from GitHub once the repository remote is published:
+
+```bash
+uv tool install --from git+https://github.com/<owner>/transcript-tree
+```
+
+To link the included agent skills from the checkout root:
+
+```bash
+ln -sfn "$PWD/skills/transcript-distiller" ~/.agents/skills/transcript-distiller
+ln -sfn "$PWD/skills/transcript-tree-search" ~/.agents/skills/transcript-tree-search
 ```
 
 ## Quick Start
@@ -76,3 +93,21 @@ transcript-tree service uninstall
 
 See [skills/transcript-distiller/SKILL.md](skills/transcript-distiller/SKILL.md)
 for the underlying context-bounded distillation protocol.
+
+## Releasing
+
+Use the plain-`uv` release script (`scripts/release`) to verify, build, version,
+and tag releases locally:
+
+```bash
+./scripts/release --check
+./scripts/release --build-only
+./scripts/release --version X.Y.Z --dry-run
+./scripts/release --version X.Y.Z
+```
+
+In this `git`+`jj` colocated repository, version and `CHANGELOG.md` updates are
+committed with `jj` (carrying provenance trailers for agent-driven releases),
+and the annotated `vX.Y.Z` tag is created on the resulting git commit SHA (git
+tags point at commits, not `jj` change IDs). Pushing is opt-in via `--push`
+once an `origin` remote exists; PyPI publishing is not enabled by default.

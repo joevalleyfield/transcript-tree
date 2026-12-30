@@ -1,14 +1,13 @@
 # transcript-tree Workboard
 
 > **Status:** Bootstrapping unified inventory and multi-resolution refinement MVP
-> **Last Sync:** 2026-12-20
+> **Last Sync:** 2026-12-30
 
 ## 1. Open Queue
 
 <!-- WORKBOARD:OPEN:START -->
 - `261230-multiday-session-day-slices` - Partition multi-day work sessions into lazy per-day slices (`session_day`) so `day`/`weekly`/`monthly` rollups stay historically immutable while preserving 1:1 `session:<sid>` thread arcs and zero extra cost for single-day sessions; pair with local `DayBoundaryConfig`.
 - `261230-topical-grouping-over-dated-slices` - (Inception; depends on `261230-multiday-session-day-slices`) Add a Topical projection (`topic:<slug>`) over dated slices: Phase 1 search-crystallized topics (retroactive seed at recall time → living chronological projection), followed by Phase 2 emergent clustering to surface unseen cross-session connections.
-- `261220-decoupled-release-process` - Add a plain-uv, path-free `scripts/release` (explicit version, `scripts/check` + `uv build` + wheel prompt verification, local annotated `vX.Y.Z` tag, opt-in push) plus `CHANGELOG.md` and portable README install, decoupled from Tim's machine and from PyPI by default.
 - `261220-push-to-github` - Create the first `origin` remote and push full jj+git history (all decisions recorded 2026-12-20: personal owner, public, MIT, default branch main, topics, description); pre-flight clean `@`, branch/bookmark, `.gitignore` and secret/history audit, then create + push, no force-push.
 
 
@@ -20,6 +19,7 @@
 - `261220-search-context-skill` - Added read-only `skills/transcript-tree-search/` skill (discover -> `show --node-id --window`, turn-only windows, citation format, guardrails) with every example verified against a seeded scratch state root; README install updated; FTS5 quoting gap filed as `261220-fts5-query-sanitization`.
 
 <!-- WORKBOARD:CLOSED:START -->
+- `261220-decoupled-release-process` — Added plain-`uv`, path-free `scripts/release` (`--help`, `--check`, `--build-only`, `--version X.Y.Z [--dry-run] [--push]`, failing closed on `--publish-pypi` and missing `origin` remote), inline wheel+sdist verification for all 5 bundled prompts, `WORKBOARD:CLOSED`-derived proposed `CHANGELOG.md` sections, `CHANGELOG.md` (`[Unreleased]` + `[0.1.0]`), decoupled `README.md` install and `Releasing` docs, and `tests/test_release.py`; verified `./scripts/check` passes (`69 passed`, `100.00%` coverage) plus real `--version` bump and missing-prompt failure in an isolated `jj` scratch workspace.
 - `261230-thrice-daily-catchup-schedule` — Extended `service.py` and `cli.py` (`--nightly-hours`) plus `launchd/local.transcript-tree.catchup.plist.tmpl` to support multiple daily catch-up hours defaulting to `07:20`, `15:20`, and `23:20` across `launchd`, `systemd`, and Windows Task Scheduler, graduated host LaunchAgents to `transcript-tree service install`, and verified `./scripts/check` passes at `100.00%` coverage.
 - `261228-cross-platform-scheduler-and-runner` — Added cross-platform `file_lock()` (`fcntl` + Windows `msvcrt`) in `ledger.py`, portable `transcript-tree catchup --mode turns|nightly` and `transcript-tree distill` in `catchup.py`, `transcript-tree service install|status|uninstall` (`launchd`, `systemd`, Windows Task Scheduler) in `service.py`, `__main__.py`, and `tests/test_service.py`; verified `./scripts/check` passes (65 passed, `100.00%` statement/branch coverage).
 - `261228-hourly-turns-and-lock-guard` — Split `scripts/run-catchup.sh` into `--mode turns` (hourly `:05`, skips reindex when 0 pending turns) and `--mode nightly` (`23:35`) with a non-blocking `.catchup.lock` + stale-PID recovery, added `launchd/local.transcript-tree.turns.plist.tmpl`, updated `scripts/install-launchd.sh` for both plists, and logged POSIX/macOS-only debt in `261228-cross-platform-scheduler-and-runner`; verified `./scripts/check` passes at `100.00%` coverage.

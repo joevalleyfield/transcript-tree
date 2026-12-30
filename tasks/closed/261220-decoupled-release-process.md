@@ -130,3 +130,11 @@ Verified (2026-12-20):
 - GitHub Releases: create a Release object from the tag (gh release
   create) as part of --push, or tag only and let the operator attach
   notes? Default in this task: tag only.
+
+## Resolution (2026-12-30)
+
+- Added executable `scripts/release` using plain `uv` and stdlib Python helpers (`--help`, `--check`, `--build-only`, `--version X.Y.Z [--dry-run] [--push]`, reserving `--publish-pypi` as unimplemented).
+- Wheel and sdist verification in `scripts/release` inspects built `dist/*.whl` and `dist/*.tar.gz` artifacts to require all five `transcript_tree/prompts/{turn,session,day,weekly,monthly}.md` files before committing or creating annotated tag `vX.Y.Z` on the resulting git commit SHA.
+- `scripts/release --version` prints a proposed `CHANGELOG.md` section derived from `WORKBOARD:CLOSED` entries since the previous `v*` tag without silently rewriting history.
+- Added `CHANGELOG.md` (Keep a Changelog format with `[Unreleased]` and `[0.1.0] - 2026-12-30`), decoupled `README.md` install commands and relative skill symlink commands (`Releasing` section documenting `jj`+`git` tag semantics and provenance trailers), and added `tests/test_release.py`.
+- Verified `./scripts/check` passes (`69 passed`, `100.00%` statement/branch coverage), `rg -n "/Users/" README.md scripts/` returns no matches, and both `--version 0.2.0` and the missing-prompt negative case behave as specified in an isolated `jj` scratch workspace (cleaned up after verification).

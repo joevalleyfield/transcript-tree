@@ -1,0 +1,492 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$project_root"
+
+# Keep uv's disposable download cache machine-local and outside the repository
+# tree; callers may override this for CI or a shared local cache.
+export UV_CACHE_DIR="${UV_CACHE_DIR:-${TMPDIR:-/tmp}/transcript-tree-uv-cache}"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/release --check
+  scripts/release --build-only
+  scripts/release --version X.Y.Z [--dry-run] [--push]
+  scripts/release --help
+
+Modes:
+  --check              Run ./scripts/check only (no version bump, no tag).
+  --build-only         Run ./scripts/check, uv build, and wheel/sdist verification
+                       (no version bump, no tag).
+  --version X.Y.Z      Validate explicit MAJOR.MINOR.PATCH version, update
+                       pyproject.toml, print a proposed CHANGELOG.md section,
+                       run ./scripts/check and uv build, verify bundled prompt
+                       files in both wheel and sdist, commit changes, and
+                       create annotated git tag vX.Y.Z locally.
+    --dry-run          Print planned steps and proposed CHANGELOG section;
+                       write nothing and create no commit or tag.
+    --push             Push the release commit and annotated tag vX.Y.Z to the
+                       'origin' remote (never force-pushes; fails closed if no
+                       'origin' remote is configured).
+  --publish-pypi       Reserved; intentionally unimplemented until PyPI
+                       publication is decided.
+
+Notes:
+  - Plain uv only: no machine-specific wrappers, paths, or gh dependency for
+    local release modes.
+  - In git+jj colocated repositories, release changes are committed with jj
+    and the annotated git tag is created on the resulting git commit SHA (git
+    tags point at git commits, not jj change IDs).
+  - Agent-driven release commits should carry provenance trailers (set
+    PROVENANCE_TRAILERS or PROVENANCE_HARNESS in the environment when invoking
+    scripts/release).
+EOF
+}
+
+mode=""
+version=""
+dry_run=0
+push=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    --check)
+      if [ -n "$mode" ]; then
+        echo "Conflicting mode flag: $1 (already selected --${mode})" >&2
+        exit 2
+      fi
+      mode="check"
+      shift
+      ;;
+    --build-only)
+      if [ -n "$mode" ]; then
+        echo "Conflicting mode flag: $1 (already selected --${mode})" >&2
+        exit 2
+      fi
+      mode="build-only"
+      shift
+      ;;
+    --version)
+      if [ -n "$mode" ]; then
+        echo "Conflicting mode flag: $1 (already selected --${mode})" >&2
+        exit 2
+      fi
+      if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+        echo "--version requires a MAJOR.MINOR.PATCH argument" >&2
+        exit 2
+      fi
+      mode="version"
+      version="$2"
+      shift 2
+      ;;
+    --version=*)
+      if [ -n "$mode" ]; then
+        echo "Conflicting mode flag: $1 (already selected --${mode})" >&2
+        exit 2
+      fi
+      mode="version"
+      version="${1#--version=}"
+      shift
+      ;;
+    --dry-run)
+      dry_run=1
+      shift
+      ;;
+    --push)
+      push=1
+      shift
+      ;;
+    --publish-pypi)
+      echo "--publish-pypi is intentionally unimplemented pending operator decision (see tasks/open/261220-decoupled-release-process.md)." >&2
+      exit 2
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ -z "$mode" ]; then
+  echo "One of --check, --build-only, --version, or --help is required." >&2
+  usage >&2
+  exit 2
+fi
+
+if [ "$mode" != "version" ] && { [ "$dry_run" -eq 1 ] || [ "$push" -eq 1 ]; }; then
+  echo "--dry-run and --push are only valid with --version X.Y.Z." >&2
+  exit 2
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+  python_bin="python3"
+elif command -v python >/dev/null 2>&1; then
+  python_bin="python"
+else
+  echo "python3 is required for release helpers." >&2
+  exit 1
+fi
+
+resolve_git_dir() {
+  if [ -e "$project_root/.git" ]; then
+    git -C "$project_root" rev-parse --path-format=absolute --git-dir
+    return 0
+  fi
+  if [ -e "$project_root/.jj/repo" ]; then
+    "$python_bin" - "$project_root" <<'PY'
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+jj_repo = root / ".jj" / "repo"
+if jj_repo.is_file():
+    repo_dir = pathlib.Path(jj_repo.read_text(encoding="utf-8").strip())
+    if not repo_dir.is_absolute():
+        repo_dir = (root / ".jj" / repo_dir).resolve()
+else:
+    repo_dir = jj_repo.resolve()
+git_target_file = repo_dir / "store" / "git_target"
+if not git_target_file.is_file():
+    raise SystemExit(f"Cannot resolve git store from jj repo: {repo_dir}")
+target = pathlib.Path(git_target_file.read_text(encoding="utf-8").strip())
+if not target.is_absolute():
+    target = (repo_dir / "store" / target).resolve()
+if not target.exists():
+    raise SystemExit(f"Resolved git directory does not exist: {target}")
+print(target)
+PY
+    return 0
+  fi
+  echo "Neither .git nor .jj/repo found in $project_root" >&2
+  return 1
+}
+
+read_pyproject_version() {
+  "$python_bin" - "$project_root/pyproject.toml" <<'PY'
+import pathlib
+import sys
+import tomllib
+
+data = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(data["project"]["version"])
+PY
+}
+
+update_pyproject_version() {
+  local target_version="$1"
+  "$python_bin" - "$project_root/pyproject.toml" "$target_version" <<'PY'
+import pathlib
+import re
+import sys
+import tomllib
+
+pyproject = pathlib.Path(sys.argv[1])
+new_version = sys.argv[2]
+lines = pyproject.read_text(encoding="utf-8").splitlines(keepends=True)
+
+in_project = False
+updated = False
+out: list[str] = []
+section_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+version_re = re.compile(r'^(\s*version\s*=\s*")([^"]*)(".*)$')
+
+for line in lines:
+    sec_match = section_re.match(line)
+    if sec_match:
+        in_project = sec_match.group(1).strip() == "project"
+    elif in_project and not updated:
+        ver_match = version_re.match(line)
+        if ver_match:
+            line = f"{ver_match.group(1)}{new_version}{ver_match.group(3)}\n"
+            updated = True
+    out.append(line)
+
+if not updated:
+    raise SystemExit("Could not find [project].version in pyproject.toml")
+
+rendered = "".join(out)
+parsed = tomllib.loads(rendered)
+if parsed.get("project", {}).get("version") != new_version:
+    raise SystemExit("Updated pyproject.toml failed TOML version verification")
+
+pyproject.write_text(rendered, encoding="utf-8")
+PY
+}
+
+verify_artifacts() {
+  local expected_version="$1"
+  "$python_bin" - "$project_root/dist" "$expected_version" <<'PY'
+import pathlib
+import sys
+import tarfile
+import zipfile
+
+dist_dir = pathlib.Path(sys.argv[1])
+expected_version = sys.argv[2]
+prompts = ("turn.md", "session.md", "day.md", "weekly.md", "monthly.md")
+
+wheels = sorted(dist_dir.glob(f"transcript_tree-{expected_version}-*.whl"))
+if len(wheels) != 1:
+    raise SystemExit(
+        f"Expected exactly 1 wheel for version {expected_version} in {dist_dir}, found {len(wheels)}: {wheels}"
+    )
+wheel_path = wheels[0]
+with zipfile.ZipFile(wheel_path, "r") as zf:
+    names = {info.filename: info.file_size for info in zf.infolist()}
+    missing_or_empty = [
+        f"transcript_tree/prompts/{name}"
+        for name in prompts
+        if names.get(f"transcript_tree/prompts/{name}", 0) <= 0
+    ]
+    if missing_or_empty:
+        raise SystemExit(
+            f"Wheel {wheel_path.name} missing or empty prompt files: {', '.join(missing_or_empty)}"
+        )
+
+sdists = sorted(dist_dir.glob(f"transcript_tree-{expected_version}.tar.gz"))
+if len(sdists) != 1:
+    raise SystemExit(
+        f"Expected exactly 1 sdist for version {expected_version} in {dist_dir}, found {len(sdists)}: {sdists}"
+    )
+sdist_path = sdists[0]
+with tarfile.open(sdist_path, "r:gz") as tf:
+    members = [m for m in tf.getmembers() if m.isfile() and m.size > 0]
+    member_names = [m.name for m in members]
+    missing_sdist = [
+        f"src/transcript_tree/prompts/{name}"
+        for name in prompts
+        if not any(m.endswith(f"/src/transcript_tree/prompts/{name}") for m in member_names)
+    ]
+    if missing_sdist:
+        raise SystemExit(
+            f"Sdist {sdist_path.name} missing or empty prompt files: {', '.join(missing_sdist)}"
+        )
+
+print(
+    f"Verified wheel ({wheel_path.name}) and sdist ({sdist_path.name}): "
+    f"all {len(prompts)} prompt files present."
+)
+PY
+}
+
+propose_changelog_section() {
+  local target_version="$1"
+  local git_dir="$2"
+  local prev_tag="$3"
+  "$python_bin" - "$project_root" "$target_version" "$git_dir" "$prev_tag" <<'PY'
+import datetime as dt
+import pathlib
+import re
+import subprocess
+import sys
+
+root = pathlib.Path(sys.argv[1])
+version = sys.argv[2]
+git_dir = sys.argv[3]
+prev_tag = sys.argv[4]
+today = dt.date.today().isoformat()
+
+workboard_path = root / "tasks" / "WORKBOARD.md"
+if not workboard_path.is_file():
+    print(f"## [{version}] - {today}\n\n### Changed\n\n- Release {version}.")
+    raise SystemExit(0)
+
+
+def extract_closed(text: str) -> list[tuple[str, str]]:
+    match = re.search(
+        r"<!-- WORKBOARD:CLOSED:START -->(.*?)<!-- WORKBOARD:CLOSED:END -->",
+        text,
+        re.DOTALL,
+    )
+    if not match:
+        return []
+    items: list[tuple[str, str]] = []
+    for raw_line in match.group(1).splitlines():
+        line = raw_line.strip()
+        if not line.startswith("- `"):
+            continue
+        id_match = re.match(r"^- `([^`]+)`\s*(?:—|-)\s*(.+)$", line)
+        if id_match:
+            items.append((id_match.group(1), id_match.group(2).strip()))
+    return items
+
+
+current_closed = extract_closed(workboard_path.read_text(encoding="utf-8"))
+prev_ids: set[str] = set()
+if prev_tag:
+    res = subprocess.run(
+        ["git", "--git-dir", git_dir, "show", f"{prev_tag}:tasks/WORKBOARD.md"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode == 0:
+        prev_ids = {task_id for task_id, _ in extract_closed(res.stdout)}
+
+new_items = [(tid, desc) for tid, desc in current_closed if tid not in prev_ids]
+print(f"## [{version}] - {today}\n")
+if new_items:
+    print("### Changed\n")
+    for tid, desc in new_items:
+        print(f"- `{tid}`: {desc}")
+else:
+    print("### Changed\n")
+    print(f"- No new WORKBOARD:CLOSED entries since {prev_tag or 'initial baseline'}.")
+PY
+}
+
+clean_dist_artifacts() {
+  if [ -d "$project_root/dist" ]; then
+    rm -f "$project_root"/dist/*.whl "$project_root"/dist/*.tar.gz
+  fi
+}
+
+if [ "$mode" = "check" ]; then
+  exec "$project_root/scripts/check"
+fi
+
+if [ "$mode" = "build-only" ]; then
+  "$project_root/scripts/check"
+  clean_dist_artifacts
+  uv build
+  current_version="$(read_pyproject_version)"
+  verify_artifacts "$current_version"
+  exit 0
+fi
+
+# --version X.Y.Z mode
+if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "Invalid version '$version': expected MAJOR.MINOR.PATCH (e.g. 0.2.0)." >&2
+  exit 2
+fi
+
+git_dir="$(resolve_git_dir)"
+tag_name="v${version}"
+
+if git --git-dir "$git_dir" rev-parse -q --verify "refs/tags/${tag_name}" >/dev/null 2>&1; then
+  echo "Git tag '${tag_name}' already exists." >&2
+  exit 1
+fi
+
+prev_tag="$(git --git-dir "$git_dir" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+current_version="$(read_pyproject_version)"
+
+origin_url=""
+if git --git-dir "$git_dir" remote get-url origin >/dev/null 2>&1; then
+  origin_url="$(git --git-dir "$git_dir" remote get-url origin)"
+fi
+
+if [ "$push" -eq 1 ] && [ "$dry_run" -eq 0 ] && [ -z "$origin_url" ]; then
+  echo "Cannot --push: no 'origin' git remote is configured. Complete tasks/open/261220-push-to-github.md first (no remote was created)." >&2
+  exit 1
+fi
+
+echo "==> Proposed CHANGELOG.md section (review before/after release; not written automatically):"
+echo "---"
+propose_changelog_section "$version" "$git_dir" "$prev_tag"
+echo "---"
+
+if [ "$dry_run" -eq 1 ]; then
+  echo "[dry-run] Current version: ${current_version} -> Target version: ${version}"
+  echo "[dry-run] Plan:"
+  echo "  1. Update [project].version in pyproject.toml to ${version}"
+  echo "  2. Run ./scripts/check"
+  echo "  3. Clean dist/*.whl dist/*.tar.gz and run uv build"
+  echo "  4. Verify all 5 prompt files in wheel and sdist for ${version}"
+  if [ -e "$project_root/.jj" ] && command -v jj >/dev/null 2>&1; then
+    echo "  5. Commit release changes via jj commit"
+  else
+    echo "  5. Commit release changes via git commit"
+  fi
+  echo "  6. Create annotated git tag ${tag_name} on the resulting git commit SHA"
+  if [ "$push" -eq 1 ]; then
+    if [ -n "$origin_url" ]; then
+      echo "  7. Push release commit and tag ${tag_name} to origin (${origin_url}) without --force"
+    else
+      echo "  7. [would fail] --push requested, but no 'origin' remote is configured (see tasks/open/261220-push-to-github.md)"
+    fi
+  fi
+  exit 0
+fi
+
+echo "==> Updating pyproject.toml version: ${current_version} -> ${version}"
+update_pyproject_version "$version"
+
+echo "==> Running ./scripts/check"
+"$project_root/scripts/check"
+
+echo "==> Building release artifacts (uv build)"
+clean_dist_artifacts
+uv build
+
+echo "==> Verifying wheel and sdist contents"
+verify_artifacts "$version"
+
+commit_msg="chore(release): release ${tag_name}"
+if [ -n "${PROVENANCE_TRAILERS:-}" ]; then
+  commit_msg="${commit_msg}"$'\n\n'"${PROVENANCE_TRAILERS}"
+elif [ -n "${PROVENANCE_HARNESS:-}" ] && command -v provenance-trailers >/dev/null 2>&1; then
+  trailer_args=(--harness "$PROVENANCE_HARNESS")
+  if [ -n "${PROVENANCE_MODE:-}" ]; then
+    trailer_args+=(--mode "$PROVENANCE_MODE")
+  fi
+  trailers="$(provenance-trailers "${trailer_args[@]}")"
+  commit_msg="${commit_msg}"$'\n\n'"${trailers}"
+fi
+
+use_jj=0
+if [ -e "$project_root/.jj" ] && command -v jj >/dev/null 2>&1; then
+  use_jj=1
+fi
+
+if [ "$use_jj" -eq 1 ]; then
+  echo "==> Committing release via jj"
+  jj -R "$project_root" commit -m "$commit_msg"
+  target_commit="$(jj -R "$project_root" log -r '@-' --no-graph -T 'commit_id')"
+else
+  echo "==> Committing release via git"
+  git -C "$project_root" add pyproject.toml
+  if [ -f "$project_root/CHANGELOG.md" ]; then
+    git -C "$project_root" add CHANGELOG.md
+  fi
+  git -C "$project_root" commit -m "$commit_msg"
+  target_commit="$(git -C "$project_root" rev-parse HEAD)"
+fi
+
+echo "==> Creating annotated git tag ${tag_name} at ${target_commit}"
+git --git-dir "$git_dir" tag -a "$tag_name" "$target_commit" -m "Release ${tag_name}"
+
+if [ "$push" -eq 1 ]; then
+  echo "==> Pushing release commit and tag ${tag_name} to origin (${origin_url})"
+  if [ "$use_jj" -eq 1 ]; then
+    push_branch=""
+    bm_list="$(jj -R "$project_root" bookmark list -r '@-' -T 'name ++ "\n"' 2>/dev/null || true)"
+    if [ -n "$bm_list" ]; then
+      push_branch="$(printf '%s\n' "$bm_list" | head -n 1)"
+    elif git --git-dir "$git_dir" rev-parse -q --verify refs/heads/main >/dev/null 2>&1 ||
+      git --git-dir "$git_dir" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
+      push_branch="main"
+    else
+      echo "Cannot determine target branch to push from jj commit ${target_commit}. Set a jj bookmark on @- and retry." >&2
+      exit 1
+    fi
+    git --git-dir "$git_dir" push origin "${target_commit}:refs/heads/${push_branch}"
+  else
+    current_branch="$(git -C "$project_root" symbolic-ref -q --short HEAD || true)"
+    if [ -z "$current_branch" ]; then
+      echo "Cannot --push from detached HEAD in git-only mode; checkout a branch first." >&2
+      exit 1
+    fi
+    git -C "$project_root" push origin "$current_branch"
+  fi
+  git --git-dir "$git_dir" push origin "refs/tags/${tag_name}"
+fi
+
+echo "Release ${tag_name} complete (commit ${target_commit})."
